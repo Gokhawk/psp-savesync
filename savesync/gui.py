@@ -1,0 +1,839 @@
+"""Tkinter window. All file work runs in a worker thread.
+
+The window writes only after a confirmation, and only saves that are still
+exactly as they were when the user saw them.
+"""
+
+import contextlib
+import os
+import queue
+import struct
+import sys
+import threading
+from collections.abc import Callable, Mapping
+from pathlib import Path
+
+from .backup import Backup, list_backups
+from .compare import NEEDS_USER, Action, Decision
+from .gui_text import Texts, detect_language
+from .paths import PathError, check_distinct, resolve_savedata, suggest_pc, suggest_psp
+from .process import ppsspp_running
+from .scan import Save, SaveError, _open_regular, fold_name, scan_savedata
+from .session import (
+    Session,
+    apply_all,
+    backup_all,
+    backup_candidates,
+    confirmed_work,
+    inspect,
+    restore_backup,
+    writing,
+)
+from .settings import LANGUAGES, load_language, save_language
+from .sync import Choice, default_choice, newest_date
+from .text import clean, describe_save
+
+try:
+    import tkinter as tk
+    from tkinter import filedialog, ttk
+
+    from . import dialogs, theme
+except ImportError:
+    tk = None
+
+MAX_ICON_BYTES = 1024 * 1024
+MAX_ICON_SIDE = 512
+ICON_WIDTH = 72
+CARD_CHECK_SECONDS = 2
+PANEL_LINES = 4
+HIDDEN = {Action.NONE, Action.RECORD, Action.IGNORE}
+TAGS = {
+    Action.PSP_TO_PC: "to_pc",
+    Action.PC_TO_PSP: "to_psp",
+    Action.SKIP: "skipped",
+    **dict.fromkeys(NEEDS_USER, "ask"),
+    **dict.fromkeys(HIDDEN, "dim"),
+}
+
+
+def allowed_choices(d: Decision) -> list[Choice]:
+    """What the user may pick for this save. Empty: nothing to pick."""
+    if d.action is Action.CONFLICT:
+        return [Choice.USE_PSP, Choice.USE_PC, Choice.SKIP]
+    if d.action in (Action.DELETED_ON_PSP, Action.DELETED_ON_PC):
+        keep = Choice.USE_PSP if d.psp else Choice.USE_PC
+        return [keep, Choice.DELETE, Choice.SKIP]
+    if d.action is Action.PSP_TO_PC:
+        return [Choice.USE_PSP, Choice.SKIP]
+    if d.action is Action.PC_TO_PSP:
+        return [Choice.USE_PC, Choice.SKIP]
+    return []
+
+
+def remember_language(language: str) -> None:
+    # Not worth a message: the question is simply asked again next time.
+    with contextlib.suppress(OSError):
+        save_language(language)
+
+
+def read_icon(save: Save | None) -> bytes | None:
+    """Read ICON0.PNG if its size is sane. The file is untrusted."""
+    if save is None:
+        return None
+    try:
+        for name in os.listdir(save.path):
+            if fold_name(name) == "ICON0.PNG":
+                with _open_regular(save.path / name) as f:
+                    data = f.read(MAX_ICON_BYTES + 1)
+                break
+        else:
+            return None
+    except (OSError, SaveError):
+        return None
+    if len(data) > MAX_ICON_BYTES or len(data) < 24:
+        return None
+    if data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+        return None
+    width, height = struct.unpack(">II", data[16:24])
+    if not (0 < width <= MAX_ICON_SIDE and 0 < height <= MAX_ICON_SIDE):
+        return None
+    return data
+
+
+class App:
+    def __init__(self, root: "tk.Tk", language: str):
+        self.root = root
+        self.language = language
+        self.t = Texts(language)
+        self.session: Session | None = None
+        self.shown: dict[str, Decision] = {}
+        self.choices: dict[str, Choice | None] = {}
+        self.images: dict[str, tk.PhotoImage] = {}
+        self.backups: dict[str, Backup] = {}
+        self.events: queue.Queue = queue.Queue()
+        self.busy = False
+        self.is_writing = False
+        self.psp_path = tk.StringVar(root)
+        self.pc_path = tk.StringVar(root)
+        self.status = tk.StringVar(root)
+        self.details = tk.StringVar(root)
+        self.panels = {side: tk.StringVar(root) for side in ("psp", "pc")}
+        self.show_all = tk.BooleanVar(root, value=False)
+        self.suggestions = [[str(p) for p in f()] for f in (suggest_psp, suggest_pc)]
+        for var, found in zip((self.psp_path, self.pc_path), self.suggestions):
+            if len(found) == 1:
+                var.set(found[0])
+        self._build()
+        root.protocol("WM_DELETE_WINDOW", self._on_close)
+        # Without a console, an unexpected error would go unnoticed.
+        root.report_callback_exception = lambda _type, error, _trace: self._show_error(error)
+        self._timer = root.after(50, self._poll)
+        self._closed = threading.Event()
+        # Looking for cards can be slow on Windows, so it never blocks the window.
+        threading.Thread(target=self._watch_cards, daemon=True).start()
+
+    # Layout
+
+    def _build(self) -> None:
+        """Build everything in the current language."""
+        t, root = self.t, self.root
+        root.title("SaveSync")
+        root.minsize(860, 620)
+        self.body = body = ttk.Frame(root, padding=(18, 14, 18, 12))
+        body.pack(fill="both", expand=True)
+
+        header = ttk.Frame(body)
+        header.pack(fill="x", pady=(0, 12))
+        ttk.Label(header, text="SaveSync", style="Title.TLabel").pack(side="left")
+        ttk.Label(header, text=t("subtitle"), style="Muted.TLabel").pack(
+            side="left", padx=(12, 0), pady=(8, 0)
+        )
+        self.language_buttons = []
+        for code, name in reversed(LANGUAGES.items()):
+            on = code == self.language
+            button = ttk.Button(
+                header, text=name, command=lambda c=code: self.set_language(c),
+                style="LanguageOn.TButton" if on else "Language.TButton",
+            )
+            button.pack(side="right", padx=(4, 0))
+            self.language_buttons.append(button)
+
+        paths = ttk.Frame(body, style="Card.TFrame", padding=14)
+        paths.pack(fill="x", pady=(0, 12))
+        paths.columnconfigure(1, weight=1)
+        for row, (label, var, found) in enumerate(
+            ((t("psp"), self.psp_path, self.suggestions[0]),
+             (t("pc"), self.pc_path, self.suggestions[1]))
+        ):
+            ttk.Label(paths, text=label, style="Card.TLabel").grid(
+                row=row, column=0, sticky="w", padx=(0, 12)
+            )
+            box = ttk.Combobox(paths, textvariable=var, values=found)
+            box.grid(row=row, column=1, sticky="ew", pady=3)
+            if var is self.psp_path:
+                self.psp_box = box
+            ttk.Button(
+                paths, text=t("browse"), command=lambda v=var: self._browse(v)
+            ).grid(row=row, column=2, padx=(8, 0), pady=3)
+        self.compare_button = ttk.Button(
+            paths, text=t("compare"), command=self.compare, style="Accent.TButton"
+        )
+        self.compare_button.grid(
+            row=0, column=3, rowspan=2, sticky="ns", padx=(8, 0), pady=3
+        )
+
+        # Packed before the tabs so that a small window never hides it.
+        bottom = ttk.Frame(body)
+        bottom.pack(side="bottom", fill="x", pady=(10, 0))
+        self.progress = ttk.Progressbar(bottom, mode="indeterminate", length=140)
+        ttk.Label(bottom, textvariable=self.status, style="Muted.TLabel").pack(side="left")
+
+        tabs = ttk.Notebook(body)
+        tabs.pack(fill="both", expand=True)
+        self.tabs = tabs
+        self._build_saves(tabs)
+        self._build_backups(tabs)
+        self._fill()
+        self._refresh_backups()
+        self._show_counts()
+        self._update_buttons()
+
+    def set_language(self, language: str) -> None:
+        """Rebuild the window. The comparison and the choices are kept."""
+        if self.busy or language == self.language:
+            return
+        self.language, self.t = language, Texts(language)
+        tab = self.tabs.index("current")
+        self.body.destroy()
+        self._build()
+        self.tabs.select(tab)
+        remember_language(language)
+
+    def _tree(self, parent, style: str, columns: dict[str, tuple[str, int]], show: str):
+        frame = ttk.Frame(parent, style="Card.TFrame")
+        frame.pack(fill="both", expand=True)
+        names = [c for c in columns if c != "#0"]
+        tree = ttk.Treeview(frame, columns=names, show=show, style=style)
+        for name, (text, width) in columns.items():
+            tree.heading(name, text=text, anchor="w")
+            tree.column(name, width=width, minwidth=60, stretch=True)
+        bar = ttk.Scrollbar(frame, command=tree.yview)
+        tree.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        tree.pack(side="left", fill="both", expand=True)
+        return tree
+
+    def _build_saves(self, tabs) -> None:
+        t = self.t
+        page = ttk.Frame(tabs, padding=12, style="Card.TFrame")
+        tabs.add(page, text=t("tab_saves"))
+
+        actions = ttk.Frame(page, style="Card.TFrame")
+        actions.pack(side="bottom", fill="x", pady=(10, 0))
+        ttk.Label(actions, text=t("for_selected"), style="Card.TLabel").pack(side="left")
+        self.choice_box = ttk.Combobox(actions, state="disabled", width=28)
+        self.choice_box.pack(side="left", padx=10)
+        self.choice_box.bind("<<ComboboxSelected>>", self._on_choice)
+        self.sync_button = ttk.Button(
+            actions, text=t("sync"), command=self.sync, state="disabled",
+            style="Accent.TButton",
+        )
+        self.sync_button.pack(side="right")
+        panels = ttk.Frame(page, style="Card.TFrame")
+        panels.pack(side="bottom", fill="x", pady=(6, 0))
+        for column, side in enumerate(("psp", "pc")):
+            panels.columnconfigure(column, weight=1, uniform="side")
+            box = ttk.Frame(panels, style="Panel.TFrame", padding=(12, 8))
+            box.grid(row=0, column=column, sticky="nsew", padx=(0, 8) if column == 0 else 0)
+            ttk.Label(box, text=t(side), style="PanelTitle.TLabel").pack(anchor="w")
+            ttk.Label(box, textvariable=self.panels[side], style="Panel.TLabel").pack(anchor="w")
+        ttk.Label(page, textvariable=self.details, style="CardMuted.TLabel").pack(
+            side="bottom", fill="x", pady=(8, 0)
+        )
+        ttk.Checkbutton(
+            page, text=t("show_all"), variable=self.show_all, command=self._fill
+        ).pack(anchor="w", pady=(0, 6))
+        self.tree = self._tree(
+            page, "Saves.Treeview",
+            {"#0": (t("game"), 300), "folder": (t("folder"), 150),
+             "status": (t("status"), 290), "todo": (t("todo"), 190)},
+            "tree headings",
+        )
+        self.tree.tag_configure("ask", background=theme.ASK_BG, foreground=theme.AMBER)
+        self.tree.tag_configure("to_pc", foreground=theme.GREEN)
+        self.tree.tag_configure("to_psp", foreground=theme.BLUE)
+        self.tree.tag_configure("skipped", foreground=theme.RED)
+        self.tree.tag_configure("dim", foreground=theme.MUTED)
+        self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        self.empty = ttk.Label(self.tree, style="Empty.TLabel", justify="center")
+
+    def _build_backups(self, tabs) -> None:
+        t = self.t
+        page = ttk.Frame(tabs, padding=12, style="Card.TFrame")
+        tabs.add(page, text=t("tab_backups"))
+        actions = ttk.Frame(page, style="Card.TFrame")
+        actions.pack(side="bottom", fill="x", pady=(10, 0))
+        self.restore_buttons = []
+        for side in ("PC", "PSP"):
+            button = ttk.Button(
+                actions, text=t(f"restore_{side.lower()}"), state="disabled",
+                command=lambda s=side: self.restore(s),
+            )
+            button.pack(side="right", padx=(8, 0))
+            self.restore_buttons.append(button)
+        self.backup_buttons = []
+        for side in ("PSP", "PC"):
+            button = ttk.Button(
+                actions, text=t(f"backup_{side.lower()}"),
+                command=lambda s=side: self.backup(s),
+            )
+            button.pack(side="left", padx=(0, 8))
+            self.backup_buttons.append(button)
+        self.backup_tree = self._tree(
+            page, "Treeview",
+            {"date": (t("date"), 150), "game": (t("game"), 330),
+             "folder": (t("folder"), 170), "side": (t("side"), 70),
+             "size": (t("size"), 80)},
+            "headings",
+        )
+        self.backup_tree.configure(selectmode="browse")
+        self.backup_tree.bind("<<TreeviewSelect>>", lambda _e: self._update_buttons())
+
+    # Worker thread
+
+    def _run(self, work: Callable[[], object], done: Callable, writes: bool) -> None:
+        """Run work in a thread, then call done(result) in the window's thread."""
+        self.busy, self.is_writing = True, writes
+        self._update_buttons()
+        self.progress.pack(side="right")
+        self.progress.start(12)
+
+        def target() -> None:
+            try:
+                result = work()
+            except Exception as e:  # shown to the user, never swallowed
+                self.events.put(("failed", e))
+            else:
+                self.events.put(("done", (done, result)))
+
+        # Not a daemon: Python must not exit in the middle of a write.
+        threading.Thread(target=target, daemon=False).start()
+
+    def _poll(self) -> None:
+        self._timer = self.root.after(50, self._poll)
+        while True:
+            try:
+                kind, value = self.events.get_nowait()
+            except queue.Empty:
+                return
+            if kind == "status":
+                self._set_status(value)
+                continue
+            if kind == "cards":
+                self._update_cards(value)
+                continue
+            was_writing = self.is_writing
+            self.busy = self.is_writing = False
+            self.progress.stop()
+            self.progress.pack_forget()
+            if kind == "done":
+                done, result = value
+                done(result)
+            else:
+                self._set_status("")
+                if was_writing:
+                    # Some saves may have been written: the list is out of date.
+                    self._forget()
+                    self._refresh_backups()
+                self._show_error(value)
+            self._update_buttons()
+
+    # Cards
+
+    def _watch_cards(self) -> None:
+        while not self._closed.wait(CARD_CHECK_SECONDS):
+            with contextlib.suppress(OSError):
+                self.events.put(("cards", [str(p) for p in suggest_psp()]))
+
+    def _update_cards(self, found: list[str]) -> None:
+        """Follow cards being plugged in and removed. Never compares by itself."""
+        before = self.suggestions[0]
+        if self.busy or found == before:
+            return  # while busy, the next check reports the change again
+        self.suggestions[0] = found
+        self.psp_box.configure(values=found)
+        current = self.psp_path.get().strip()
+        if current in before and current not in found:
+            self.psp_path.set("")
+            self._forget()
+            self._update_buttons()
+            self._set_status(self.t("card_removed"))
+            current = ""
+        new = [path for path in found if path not in before]
+        if not current and len(new) == 1:
+            self.psp_path.set(new[0])
+            self._set_status(self.t("card_found"))
+
+    # Helpers
+
+    def _tell(self, show: Callable, title: str, text: str) -> None:
+        show(title, text, parent=self.root, ok=self.t("ok"))
+
+    def _confirm(self, title: str, text: str, ok: str) -> bool:
+        return dialogs.askokcancel(
+            title, text, parent=self.root, ok=ok, cancel=self.t("cancel")
+        )
+
+    def _set_status(self, text: str) -> None:
+        self.status.set(clean(text))
+
+    def _show_error(self, error: Exception) -> None:
+        text = str(error)
+        if isinstance(error, OSError) and error.strerror:
+            text = error.strerror
+        text = self.t.core(clean(text or type(error).__name__))
+        self._tell(dialogs.showerror, self.t("error"), text)
+
+    def _ppsspp_closed(self) -> bool:
+        """True if PPSSPP is closed or the user wants to continue anyway."""
+        return not ppsspp_running() or self._confirm(
+            self.t("running_title"), self.t("running"), self.t("continue")
+        )
+
+    def _root_of(self, side: str) -> Path:
+        value = (self.psp_path if side == "PSP" else self.pc_path).get().strip()
+        if not value:
+            raise PathError(self.t("need_path", side=self.t(side.lower())))
+        return resolve_savedata(Path(value))
+
+    def _browse(self, var: "tk.StringVar") -> None:
+        path = filedialog.askdirectory(
+            parent=self.root, mustexist=True, initialdir=var.get() or None
+        )
+        if path:
+            var.set(path)
+
+    def _roots(self) -> tuple[Path, Path]:
+        values = [self.psp_path.get().strip(), self.pc_path.get().strip()]
+        if not all(values):
+            raise PathError(self.t("need_paths"))
+        psp, pc = (resolve_savedata(Path(v)) for v in values)
+        check_distinct(psp, pc)
+        return psp, pc
+
+    def _forget(self) -> None:
+        self.session = None
+        self.shown, self.choices = {}, {}
+        self._fill()
+
+    def _update_buttons(self) -> None:
+        def state(enabled) -> str:
+            return "normal" if enabled and not self.busy else "disabled"
+
+        self.compare_button.configure(state=state(True))
+        for button in (*self.language_buttons, *self.backup_buttons):
+            button.configure(state=state(True))
+        self.sync_button.configure(state=state(self.session))
+        for button in self.restore_buttons:
+            button.configure(state=state(self.backup_tree.selection()))
+        self._on_select()
+
+    def _on_close(self) -> None:
+        if self.is_writing:
+            self._tell(dialogs.showwarning, self.t("busy_title"), self.t("busy"))
+            return
+        if self.root.grab_current() is not None:
+            return  # a message is open and must be answered first
+        self.close()
+
+    def close(self) -> None:
+        self._closed.set()
+        self.root.after_cancel(self._timer)
+        self.root.destroy()
+
+    # Compare
+
+    def compare(self) -> None:
+        if self.busy:
+            return
+        try:
+            psp, pc = self._roots()
+        except (PathError, OSError) as e:
+            self._show_error(e)
+            return
+        self._forget()
+        self._set_status(self.t("comparing"))
+
+        def work():
+            warnings: list[str] = []
+            session = inspect(psp, pc, warnings.append)
+            icons = {d.key: read_icon(d.pc) or read_icon(d.psp) for d in session.decisions}
+            return session, icons, warnings
+
+        self._run(work, self._compared, writes=False)
+
+    def _compared(self, result) -> None:
+        session, icons, warnings = result
+        self.session = session
+        self.shown = {d.key: d for d in session.decisions}
+        self.choices = {d.key: default_choice(d, None) for d in session.decisions}
+        self.images = {}
+        for key, data in icons.items():
+            if data:
+                try:
+                    image = tk.PhotoImage(master=self.root, data=data)
+                    factor = -(-image.width() // ICON_WIDTH)
+                    self.images[key] = image.subsample(max(1, factor))
+                except tk.TclError:
+                    continue  # a damaged picture is not worth a message
+        self._fill()
+        self._show_counts()
+        if warnings:
+            text = "\n".join(self.t.core(clean(w)) for w in warnings)
+            self._tell(dialogs.showwarning, self.t("warning"), text)
+
+    def _show_counts(self) -> None:
+        if self.session is None:
+            self._set_status(self.t("ready"))
+            return
+        actions = [d.action for d in self.session.decisions]
+        self._set_status(self.t(
+            "compared",
+            synced=sum(a in (Action.NONE, Action.RECORD) for a in actions),
+            todo=sum(a in (Action.PSP_TO_PC, Action.PC_TO_PSP) for a in actions),
+            ask=sum(a in NEEDS_USER for a in actions),
+            skipped=actions.count(Action.SKIP),
+        ))
+
+    def _status_text(self, d: Decision) -> str:
+        text = self.t(d.action)
+        if d.reason and d.action is not Action.RECORD:
+            text += f" ({self.t.core(clean(d.reason))})"
+        return text
+
+    def _todo_text(self, key: str) -> str:
+        if not allowed_choices(self.shown[key]):
+            return ""
+        choice = self.choices[key]
+        return self.t(choice) if choice else self.t("undecided")
+
+    def _fill(self) -> None:
+        self.tree.delete(*self.tree.get_children())
+        # Saves that need a choice come first.
+        ordered = sorted(
+            self.shown.values(), key=lambda d: (d.action not in NEEDS_USER, d.key)
+        )
+        for d in ordered:
+            if d.action in HIDDEN and not self.show_all.get():
+                continue
+            save = d.pc or d.psp
+            options = {"image": self.images[d.key]} if d.key in self.images else {}
+            self.tree.insert(
+                "", "end", iid=d.key, text="  " + clean((save and save.title) or d.name),
+                values=(clean(d.name), self._status_text(d), self._todo_text(d.key)),
+                tags=(TAGS[d.action],), **options,
+            )
+        if self.tree.get_children():
+            self.empty.place_forget()
+        else:
+            self.empty.configure(text=self.t("all_synced" if self.session else "empty"))
+            self.empty.place(relx=0.5, rely=0.5, anchor="center")
+        self._on_select()
+
+    def _on_select(self, _event=None) -> None:
+        selected = self.tree.selection()
+        common = [c for c in Choice if selected and all(
+            c in allowed_choices(self.shown[key]) for key in selected
+        )]
+        self.menu = common
+        self.choice_box.configure(
+            values=[self.t(c) for c in common],
+            state="readonly" if common and not self.busy else "disabled",
+        )
+        current = {self.choices[key] for key in selected}
+        choice = current.pop() if len(current) == 1 else None
+        self.choice_box.set(self.t(choice) if choice in common else "")
+
+        # The column may be too narrow for the whole status.
+        only = self.shown[selected[0]] if len(selected) == 1 else None
+        self.details.set(f"{clean(only.name)}: {self._status_text(only)}" if only else "")
+        for side in self.panels:
+            self.panels[side].set(self._panel_text(getattr(only, side)) if only else
+                                  "\n" * (PANEL_LINES - 1))
+
+    def _panel_text(self, save: Save | None) -> str:
+        """Always PANEL_LINES lines, so that the list does not jump."""
+        if save is None:
+            lines = [self.t("absent")]
+        else:
+            lines = describe_save(save, width=48)
+            lines.append(self.t(
+                "clock", size=(save.size + 1023) // 1024, date=newest_date(save)
+            ))
+        return "\n".join(lines + [""] * (PANEL_LINES - len(lines)))
+
+    def _on_choice(self, _event=None) -> None:
+        index = self.choice_box.current()
+        if self.busy or index < 0:
+            return
+        self.set_choice(self.tree.selection(), self.menu[index])
+        self.choice_box.selection_clear()
+
+    def set_choice(self, keys, choice: Choice) -> None:
+        for key in keys:
+            if choice in allowed_choices(self.shown[key]):
+                self.choices[key] = choice
+                self.tree.set(key, "todo", self._todo_text(key))
+
+    # Sync
+
+    def _summary(self, chosen: Mapping[str, Choice]) -> str:
+        t = self.t
+        lines = []
+        for choice, key in (
+            (Choice.USE_PSP, "confirm_to_pc"), (Choice.USE_PC, "confirm_to_psp")
+        ):
+            count = sum(c is choice for c in chosen.values())
+            if count:
+                lines.append(t(key, n=count))
+        deleted = [clean(self.shown[k].name) for k, c in chosen.items() if c is Choice.DELETE]
+        if deleted:
+            lines.append(t("confirm_delete", names=", ".join(deleted)))
+        undecided = sum(c is None for c in self.choices.values())
+        if undecided:
+            lines.append(t("confirm_left", n=undecided))
+        return "\n".join([*lines, "", t("confirm_note")])
+
+    def sync(self) -> None:
+        if self.busy or self.session is None:
+            return
+        chosen = {
+            key: c for key, c in self.choices.items() if c not in (None, Choice.SKIP)
+        }
+        visible = {k: c for k, c in chosen.items() if c is not Choice.RECORD}
+        if not chosen:
+            self._tell(dialogs.showinfo, "SaveSync", self.t("nothing"))
+            return
+        # Recording equal saves only updates the history on the PC.
+        if visible and not self._confirm(
+            self.t("confirm_title"), self._summary(visible), self.t("do_sync")
+        ):
+            return
+        if visible and not self._ppsspp_closed():
+            return
+        psp, pc, shown = self.session.psp_root, self.session.pc_root, dict(self.shown)
+        self._set_status(self.t("writing"))
+
+        def work():
+            messages: list[str] = []
+            failures: list[str] = []
+            written = 0
+            with writing(psp, pc, messages.append, messages.append) as session:
+                todo, stale = confirmed_work(session, shown, chosen)
+                for d in stale:
+                    failures.append(f"{clean(d.name)}: {self.t('stale')}")
+
+                def announced():
+                    for n, item in enumerate(todo, 1):
+                        self.events.put(("status", self.t(
+                            "writing_item", n=n, total=len(todo), name=item[0].name
+                        )))
+                        yield item
+
+                leftover = False
+                for d, result in apply_all(session, announced()):
+                    if isinstance(result, Exception):
+                        failures.append(f"{clean(d.name)}: {self.t.core(clean(str(result)))}")
+                    else:
+                        written += bool(result.message)
+                        leftover |= not result.finished
+            if leftover:
+                messages.append(self.t("leftover"))
+            return written, failures, messages
+
+        self._run(work, self._synced, writes=True)
+
+    def _synced(self, result) -> None:
+        written, failures, messages = result
+        self._refresh_backups()
+        text = self.t("done", ok=written, failed=len(failures))
+        extra = [self.t.core(clean(m)) for m in messages]
+        if failures:
+            text = "\n".join([text, "", *failures, *extra])
+            self._tell(dialogs.showwarning, self.t("problems"), text)
+        else:
+            text = "\n".join([text, self.t("eject"), *extra])
+            self._tell(dialogs.showinfo, "SaveSync", text)
+        self.compare()
+
+    # Backups
+
+    def _refresh_backups(self) -> None:
+        self.backup_tree.delete(*self.backup_tree.get_children())
+        self.backups = {b.id: b for b in list_backups()[0]}
+        for b in reversed(self.backups.values()):
+            s = b.id
+            date = f"{s[:4]}-{s[4:6]}-{s[6:8]} {s[9:11]}:{s[11:13]}"
+            self.backup_tree.insert("", "end", iid=b.id, values=(
+                clean(date), clean(b.title or b.name), clean(b.name), b.side,
+                f"{(b.size + 1023) // 1024} KiB",
+            ))
+
+    def backup(self, side: str) -> None:
+        if self.busy:
+            return
+        try:
+            root = self._root_of(side)
+        except (PathError, OSError) as e:
+            self._show_error(e)
+            return
+        text = self.t("backup_text", source=clean(str(root)))
+        if not self._confirm(self.t("backup_title"), text, self.t("do_backup")):
+            return
+        self._set_status(self.t("backing_up"))
+
+        def work():
+            result = scan_savedata(root)
+            failures = [
+                f"{clean(p.name)}: {self.t.core(clean(p.reason))}"
+                for p in result.problems.values() if p.folder is None
+            ]
+            todo = backup_candidates(result)
+            new = old = 0
+            items = ((side, save) for save in todo)
+            for n, (_, save, outcome) in enumerate(backup_all(items), 1):
+                if isinstance(outcome, Exception):
+                    failures.append(f"{clean(save.name)}: {self.t.core(clean(str(outcome)))}")
+                else:
+                    new += outcome[1]
+                    old += not outcome[1]
+                self.events.put(("status", self.t(
+                    "backing_up_item", n=n, total=len(todo), name=save.name
+                )))
+            return new, old, failures
+
+        self._run(work, self._backed_up, writes=True)
+
+    def _backed_up(self, result) -> None:
+        new, old, failures = result
+        self._refresh_backups()
+        text = self.t("backed_up", new=new, old=old, failed=len(failures))
+        self._set_status(text)
+        if failures:
+            text = "\n".join([text, "", *failures])
+            self._tell(dialogs.showwarning, self.t("backup_problems"), text)
+        else:
+            self._tell(dialogs.showinfo, "SaveSync", text)
+
+    def restore(self, side: str) -> None:
+        selected = self.backup_tree.selection()
+        if self.busy or not selected:
+            return
+        backup = self.backups[selected[0]]
+        try:
+            root = self._root_of(side)
+        except (PathError, OSError) as e:
+            self._show_error(e)
+            return
+        text = self.t(
+            "restore_text", name=clean(backup.title or backup.name),
+            id=clean(backup.id), target=clean(str(root)),
+        )
+        if not self._confirm(self.t("restore_title"), text, self.t("do_restore")):
+            return
+        if side == "PC" and not self._ppsspp_closed():
+            return
+        self._forget()
+        self._set_status(self.t("writing"))
+
+        def work():
+            messages: list[str] = []
+            _, finished = restore_backup(backup, root, side, messages.append)
+            if not finished:
+                messages.append(self.t("leftover"))
+            return backup, messages
+
+        self._run(work, self._restored, writes=True)
+
+    def _restored(self, result) -> None:
+        backup, messages = result
+        self._refresh_backups()
+        text = self.t("restored", name=clean(backup.title or backup.name))
+        self._set_status(text)
+        extra = [self.t.core(clean(m)) for m in messages]
+        text = "\n".join([text, self.t("eject"), *extra])
+        self._tell(dialogs.showinfo, "SaveSync", text)
+
+
+def ask_language(root: "tk.Tk", chosen: Callable[[str], None]) -> "ttk.Frame":
+    """First page: both languages, so that nobody has to read the wrong one."""
+    page = ttk.Frame(root)
+    page.pack(fill="both", expand=True)
+    box = ttk.Frame(page)
+    box.place(relx=0.5, rely=0.45, anchor="center")
+    ttk.Label(box, text="SaveSync", style="Title.TLabel").pack(pady=(0, 6))
+    ttk.Label(box, text="PSP ↔ PPSSPP", style="Muted.TLabel").pack(pady=(0, 28))
+    ttk.Label(box, text="Dilini seç  ·  Choose your language").pack(pady=(0, 16))
+    row = ttk.Frame(box)
+    row.pack()
+
+    def pick(language: str) -> None:
+        page.destroy()
+        chosen(language)
+
+    page.buttons = {}
+    for code, name in LANGUAGES.items():
+        button = ttk.Button(row, text=name, style="Big.TButton", width=10,
+                            command=lambda c=code: pick(c))
+        button.pack(side="left", padx=8)
+        button.bind("<Return>", lambda _e, b=button: b.invoke())
+        page.buttons[code] = button
+    page.buttons[detect_language()].focus_set()
+    return page
+
+
+def start(root: "tk.Tk", opened: Callable[[App], None] = lambda app: None) -> None:
+    """Open the window, asking for the language the first time."""
+    theme.apply(root)
+    theme.decorate(root)
+    root.title("SaveSync")
+
+    def open_app(language: str) -> None:
+        opened(App(root, language))
+
+    def chosen(language: str) -> None:
+        remember_language(language)
+        open_app(language)
+
+    language = load_language()
+    if language:
+        open_app(language)
+    else:
+        ask_language(root, chosen)
+
+
+def main() -> int:
+    texts = Texts(load_language() or detect_language())
+    if tk is None:
+        print(f"error: {texts('no_tk')}", file=sys.stderr)
+        return 2
+    if sys.platform == "win32":
+        from . import windows
+
+        windows.prepare_process()
+    try:
+        root = tk.Tk(className="SaveSync")
+    except tk.TclError as e:
+        print(f"error: {texts('no_display', error=e)}", file=sys.stderr)
+        return 2
+    factor = theme.scale(root)
+    width = min(round(1060 * factor), root.winfo_screenwidth() - 40)
+    height = min(round(860 * factor), root.winfo_screenheight() - 120)
+    root.geometry(f"{width}x{height}")
+    start(root)
+    root.mainloop()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

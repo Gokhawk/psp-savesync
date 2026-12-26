@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "psp-savesync"
+version = "0.1.0"
+description = "Safely sync SAVEDATA folders between a real PSP and PPSSPP"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Gokhawk" }]
+dependencies = []
+
+[project.scripts]
+savesync = "savesync.cli:main"
+
+[project.gui-scripts]
+savesync-gui = "savesync.gui:main"
+
+[tool.setuptools]
+packages = ["savesync"]
+
+[tool.setuptools.package-data]
+savesync = ["icon.png"]
