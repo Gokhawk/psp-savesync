@@ -296,7 +296,7 @@ TR_CORE = {
     "the save is gone": "kayıt artık yok",
     "PARAM.SFO is missing": "PARAM.SFO eksik",
     "PARAM.SFO is damaged": "PARAM.SFO bozuk",
-    "another savesync is running": "başka bir SaveSync çalışıyor",
+    "another savesync is running": "başka bir PSP SaveSync çalışıyor",
     "not enough free space": "yeterli boş alan yok",
     "the card cannot be identified, sync history is not used":
         "kart tanınamadı, eşitleme geçmişi kullanılmıyor",

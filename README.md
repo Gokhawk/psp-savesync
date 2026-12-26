@@ -1,4 +1,4 @@
-# SaveSync for PSP
+# PSP SaveSync
 
 [Türkçe](README.tr.md)
 
@@ -8,7 +8,7 @@ A PC tool, with a window and a command line, that syncs `SAVEDATA` folders betwe
 
 ## How it decides
 
-The PSP clock is often wrong, so SaveSync does not compare dates. It remembers the content (SHA-256) of each save after the last sync and checks which side has changed since.
+The PSP clock is often wrong, so PSP SaveSync does not compare dates. It remembers the content (SHA-256) of each save after the last sync and checks which side has changed since.
 
 | PSP | PC | Result |
 |---|---|---|
@@ -40,7 +40,7 @@ Or install the `savesync` and `savesync-gui` commands with `pipx install .`
 
 ### Windows programs
 
-`SaveSync.exe` (window) and `savesync-cli.exe` (command line) need no Python. To build them, run this on Windows; they appear in `dist`:
+`PSP-SaveSync.exe` (window) and `savesync-cli.exe` (command line) need no Python. To build them, run this on Windows; they appear in `dist`:
 
 ```sh
 python -m pip install pyinstaller
@@ -57,13 +57,13 @@ python -m savesync gui
 
 Both folders are found by themselves in most cases; otherwise choose them under **Settings**. Press **Compare**, which writes nothing. Ticked saves will be synced; untick what you want to leave alone. Click a save to see both sides next to each other with what the game wrote about them, such as chapter or play time, and click the side to use, for example for a conflict. The buttons below the list settle all undecided saves at once. Then press **Sync…** and confirm the summary. Saves without a tick are left as they are. **Back up ticked…** only backs up the ticked saves; for this you can also tick saves that are already in sync. The **Backups** page backs up a whole side and restores older versions. A card that you plug in later is found by itself, but nothing is compared or written until you press a button. The window asks for English or Turkish the first time. Under **Settings** you can change the language, show the saves as a simple list or as picture cards, and choose one of five colour themes.
 
-On Linux, `python -m savesync shortcut` adds SaveSync to the application menu and `shortcut --remove` removes it. Run it again if you move this folder.
+On Linux, `python -m savesync shortcut` adds PSP SaveSync to the application menu and `shortcut --remove` removes it. Run it again if you move this folder.
 
 ### Command line
 
-The examples use `CARD` for the root of the memory card and `PPSSPP` for the PPSSPP folder that contains `PSP/SAVEDATA`. On Linux the latter is usually `~/.config/ppsspp`. On Windows it is `Documents\PPSSPP`, or the program folder of a portable PPSSPP. If you leave a path out, SaveSync suggests the ones it finds but does not use them by itself.
+The examples use `CARD` for the root of the memory card and `PPSSPP` for the PPSSPP folder that contains `PSP/SAVEDATA`. On Linux the latter is usually `~/.config/ppsspp`. On Windows it is `Documents\PPSSPP`, or the program folder of a portable PPSSPP. If you leave a path out, PSP SaveSync suggests the ones it finds but does not use them by itself.
 
-**Close PPSSPP and exit any running PSP game before you sync.** SaveSync warns you if PPSSPP is running.
+**Close PPSSPP and exit any running PSP game before you sync.** PSP SaveSync warns you if PPSSPP is running.
 
 ```sh
 # Show what is different (read-only)
@@ -79,7 +79,7 @@ savesync sync --psp CARD --pc PPSSPP ULUS00001DATA00 --apply
 
 **Nothing is written without `--apply`.**
 
-With `--apply` in a terminal, SaveSync asks about each conflict and each deleted save. `--prefer-psp` or `--prefer-pc` settles all conflicts without asking. They never confirm a deletion.
+With `--apply` in a terminal, PSP SaveSync asks about each conflict and each deleted save. `--prefer-psp` or `--prefer-pc` settles all conflicts without asking. They never confirm a deletion.
 
 When it is done, use your system's "safely remove" option before you unplug the PSP or the card.
 
@@ -121,7 +121,7 @@ The **Backups** tab of the window can do the same.
 
 ## Compatibility
 
-SaveSync copies files. It does not decrypt or convert them, so whether a game accepts a save from the other side depends on the game and on PPSSPP. Game region and version may matter too.
+PSP SaveSync copies files. It does not decrypt or convert them, so whether a game accepts a save from the other side depends on the game and on PPSSPP. Game region and version may matter too.
 
 | Game | PSP → PPSSPP | PPSSPP → PSP |
 |---|---|---|

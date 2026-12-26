@@ -388,7 +388,7 @@ def build_parser() -> argparse.ArgumentParser:
     prune.add_argument("--keep", type=_positive, required=True, metavar="N",
                        help="keep the newest N backups of each save")
     prune.set_defaults(func=cmd_prune)
-    shortcut = commands.add_parser("shortcut", help="add SaveSync to the menu (Linux)")
+    shortcut = commands.add_parser("shortcut", help="add PSP SaveSync to the menu (Linux)")
     shortcut.add_argument("--remove", action="store_true", help="remove it again")
     shortcut.set_defaults(func=cmd_shortcut)
     restore = commands.add_parser("restore", parents=[apply], help="put a backup back")

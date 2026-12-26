@@ -1,5 +1,5 @@
 # Build on Windows: pyinstaller packaging/savesync.spec
-# Creates dist/SaveSync.exe (window) and dist/savesync-cli.exe (command line).
+# Creates dist/PSP-SaveSync.exe (window) and dist/savesync-cli.exe (command line).
 from pathlib import Path
 
 here = Path(SPECPATH)
@@ -19,5 +19,5 @@ def program(script, name, console, excludes):
     )
 
 
-program("launch_gui.py", "SaveSync", False, [])
+program("launch_gui.py", "PSP-SaveSync", False, [])
 program("launch_cli.py", "savesync-cli", True, ["tkinter", "_tkinter"])

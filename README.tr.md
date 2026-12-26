@@ -1,4 +1,4 @@
-# PSP için SaveSync
+# PSP SaveSync
 
 [English](README.md)
 
@@ -8,7 +8,7 @@ Gerçek PSP'nin hafıza kartı ile PPSSPP arasında `SAVEDATA` klasörlerini eş
 
 ## Nasıl karar verir
 
-PSP'nin saati çoğu zaman yanlış olduğu için SaveSync tarihleri karşılaştırmaz. Son eşitlemeden sonra her kaydın içeriğini (SHA-256) hatırlar ve o zamandan beri hangi tarafın değiştiğine bakar.
+PSP'nin saati çoğu zaman yanlış olduğu için PSP SaveSync tarihleri karşılaştırmaz. Son eşitlemeden sonra her kaydın içeriğini (SHA-256) hatırlar ve o zamandan beri hangi tarafın değiştiğine bakar.
 
 | PSP | PC | Sonuç |
 |---|---|---|
@@ -40,7 +40,7 @@ python -m savesync --help
 
 ### Windows programları
 
-`SaveSync.exe` (pencere) ve `savesync-cli.exe` (komut satırı) için Python gerekmez. Derlemek için Windows'ta şunu çalıştır, dosyalar `dist` klasöründe oluşur:
+`PSP-SaveSync.exe` (pencere) ve `savesync-cli.exe` (komut satırı) için Python gerekmez. Derlemek için Windows'ta şunu çalıştır, dosyalar `dist` klasöründe oluşur:
 
 ```sh
 python -m pip install pyinstaller
@@ -57,13 +57,13 @@ python -m savesync gui
 
 İki klasör çoğu zaman kendiliğinden bulunur, bulunmazsa **Ayarlar**'dan seç. **Karşılaştır**'a bas, bu adım hiçbir şey yazmaz. İşaretli kayıtlar eşitlenir, dokunulmasını istemediğinin işaretini kaldır. Bir kayda tıklayınca iki tarafı, oyunun yazdığı bilgilerle (bölüm, oynama süresi gibi) yan yana görürsün; örneğin çakışmalarda kullanılacak tarafa tıkla. Listenin altındaki düğmeler seçim bekleyen kayıtların hepsini birden belirler. Sonra **Eşitle…** düğmesine basıp özeti onayla. İşaretsiz kayıtlar olduğu gibi kalır. **İşaretlileri yedekle…** düğmesi yalnızca işaretli kayıtları yedekler; bunun için zaten eşit olan kayıtları da işaretleyebilirsin. **Yedekler** sayfasından bir tarafın tamamını yedekleyebilir ve eski sürümleri geri yükleyebilirsin. Sonradan takılan kart kendiliğinden bulunur ama sen bir düğmeye basmadan hiçbir şey karşılaştırılmaz ya da yazılmaz. Pencere ilk açılışta Türkçe ya da İngilizce seçmeni ister. **Ayarlar**'dan dili değiştirebilir, kayıtları sade liste ya da resimli kartlar olarak gösterebilir ve beş renk temasından birini seçebilirsin.
 
-Linux'ta `python -m savesync shortcut` SaveSync'i uygulama menüsüne ekler, `shortcut --remove` kaldırır. Bu klasörü taşırsan komutu yeniden çalıştır.
+Linux'ta `python -m savesync shortcut` PSP SaveSync'i uygulama menüsüne ekler, `shortcut --remove` kaldırır. Bu klasörü taşırsan komutu yeniden çalıştır.
 
 ### Komut satırı
 
-Örneklerde `CARD` hafıza kartının kök dizini, `PPSSPP` ise içinde `PSP/SAVEDATA` bulunan PPSSPP klasörüdür. Linux'ta bu genellikle `~/.config/ppsspp` olur. Windows'ta `Belgeler\PPSSPP` ya da taşınabilir PPSSPP'nin program klasörüdür. Bir yolu yazmazsan SaveSync bulduklarını önerir ama kendiliğinden kullanmaz.
+Örneklerde `CARD` hafıza kartının kök dizini, `PPSSPP` ise içinde `PSP/SAVEDATA` bulunan PPSSPP klasörüdür. Linux'ta bu genellikle `~/.config/ppsspp` olur. Windows'ta `Belgeler\PPSSPP` ya da taşınabilir PPSSPP'nin program klasörüdür. Bir yolu yazmazsan PSP SaveSync bulduklarını önerir ama kendiliğinden kullanmaz.
 
-**Eşitlemeden önce PPSSPP'yi kapat ve PSP'de açık oyundan çık.** PPSSPP açıksa SaveSync uyarır.
+**Eşitlemeden önce PPSSPP'yi kapat ve PSP'de açık oyundan çık.** PPSSPP açıksa PSP SaveSync uyarır.
 
 ```sh
 # Farkları göster (yalnızca okur)
@@ -121,7 +121,7 @@ Aynısını penceredeki **Yedekler** sekmesinden de yapabilirsin.
 
 ## Uyumluluk
 
-SaveSync dosyaları kopyalar, şifrelerini çözmez ve dönüştürmez. Bir oyunun karşı taraftan gelen kaydı açıp açmayacağı oyuna ve PPSSPP'ye bağlıdır. Oyunun bölgesi ve sürümü de etkileyebilir.
+PSP SaveSync dosyaları kopyalar, şifrelerini çözmez ve dönüştürmez. Bir oyunun karşı taraftan gelen kaydı açıp açmayacağı oyuna ve PPSSPP'ye bağlıdır. Oyunun bölgesi ve sürümü de etkileyebilir.
 
 | Oyun | PSP → PPSSPP | PPSSPP → PSP |
 |---|---|---|

@@ -44,7 +44,7 @@ from .settings import (
     save_pc_path,
 )
 from .sync import Choice, default_choice, newest_date
-from .text import clean, describe_save, search_key
+from .text import APP_NAME, clean, describe_save, search_key
 
 try:
     import tkinter as tk
@@ -187,7 +187,7 @@ class App:
     def _build(self) -> None:
         """Build everything in the current language and theme."""
         t, root = self.t, self.root
-        root.title("SaveSync")
+        root.title(APP_NAME)
         root.minsize(940, 640)
         self.body = body = ttk.Frame(root, padding=(22, 14, 22, 12))
         body.pack(fill="both", expand=True)
@@ -196,7 +196,7 @@ class App:
 
         header = ttk.Frame(body)
         header.pack(fill="x", pady=(0, 12))
-        ttk.Label(header, text="SaveSync", style="Title.TLabel").pack(
+        ttk.Label(header, text=APP_NAME, style="Title.TLabel").pack(
             side="left", padx=(0, 26)
         )
         for name in PAGES:
@@ -919,7 +919,7 @@ class App:
         }
         visible = {k: c for k, c in chosen.items() if c is not Choice.RECORD}
         if not chosen:
-            self._tell(dialogs.showinfo, "SaveSync", self.t("nothing"))
+            self._tell(dialogs.showinfo, APP_NAME, self.t("nothing"))
             return
         # Recording equal saves only updates the history on the PC.
         if visible and not self._confirm(
@@ -970,7 +970,7 @@ class App:
             self._tell(dialogs.showwarning, self.t("problems"), text)
         else:
             text = "\n".join([text, self.t("eject"), *extra])
-            self._tell(dialogs.showinfo, "SaveSync", text)
+            self._tell(dialogs.showinfo, APP_NAME, text)
         self.compare()
 
     # Backups
@@ -1043,7 +1043,7 @@ class App:
             names = [clean(name) for name in sorted(self.damaged)]
             self._tell(dialogs.showwarning, self.t("warning"), "\n".join([text, "", *names]))
         else:
-            self._tell(dialogs.showinfo, "SaveSync", text)
+            self._tell(dialogs.showinfo, APP_NAME, text)
 
     def delete_selected(self) -> None:
         self._delete([self.backups[key] for key in self.backup_tree.selection()])
@@ -1053,7 +1053,7 @@ class App:
         if old:
             self._delete(old)
         else:
-            self._tell(dialogs.showinfo, "SaveSync", self.t("nothing_old"))
+            self._tell(dialogs.showinfo, APP_NAME, self.t("nothing_old"))
 
     def _delete(self, backups: list[Backup]) -> None:
         if self.busy or not backups:
@@ -1152,7 +1152,7 @@ class App:
             text = "\n".join([text, "", *failures])
             self._tell(dialogs.showwarning, self.t("backup_problems"), text)
         else:
-            self._tell(dialogs.showinfo, "SaveSync", text)
+            self._tell(dialogs.showinfo, APP_NAME, text)
 
     def restore(self, side: str) -> None:
         selected = self.backup_tree.selection()
@@ -1191,7 +1191,7 @@ class App:
         self._set_status(text)
         extra = [self.t.core(clean(m)) for m in messages]
         text = "\n".join([text, self.t("eject"), *extra])
-        self._tell(dialogs.showinfo, "SaveSync", text)
+        self._tell(dialogs.showinfo, APP_NAME, text)
 
 
 def saved_theme() -> str:
@@ -1204,7 +1204,7 @@ def ask_language(root: "tk.Tk", chosen: Callable[[str], None]) -> "ttk.Frame":
     page.pack(fill="both", expand=True)
     box = ttk.Frame(page)
     box.place(relx=0.5, rely=0.45, anchor="center")
-    ttk.Label(box, text="SaveSync", style="Title.TLabel").pack(pady=(0, 6))
+    ttk.Label(box, text=APP_NAME, style="Title.TLabel").pack(pady=(0, 6))
     ttk.Label(box, text="PSP ↔ PPSSPP", style="Muted.TLabel").pack(pady=(0, 28))
     ttk.Label(box, text="Dilini seç  ·  Choose your language").pack(pady=(0, 16))
     row = ttk.Frame(box)
@@ -1229,7 +1229,7 @@ def start(root: "tk.Tk", opened: Callable[[App], None] = lambda app: None) -> No
     """Open the window, asking for the language the first time."""
     theme.apply(root, saved_theme())
     theme.decorate(root)
-    root.title("SaveSync")
+    root.title(APP_NAME)
 
     def open_app(language: str) -> None:
         opened(App(root, language))

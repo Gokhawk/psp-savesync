@@ -3,6 +3,8 @@
 import textwrap
 import unicodedata
 
+APP_NAME = "PSP SaveSync"
+
 
 def clean(text: str) -> str:
     """Make untrusted text safe to show: no control or bidi characters."""

@@ -4,6 +4,8 @@ import os
 import sys
 from pathlib import Path
 
+from .text import APP_NAME
+
 FILE_NAME = "io.github.gokhawk.savesync.desktop"
 
 
@@ -38,7 +40,7 @@ def desktop_entry() -> str:
     return "\n".join([
         "[Desktop Entry]",
         "Type=Application",
-        "Name=SaveSync",
+        f"Name={APP_NAME}",
         "Comment=Sync saves between a PSP and PPSSPP",
         "Comment[tr]=PSP ile PPSSPP arasında kayıtları eşitle",
         f"Exec={_argument(sys.executable)} -m savesync gui",
