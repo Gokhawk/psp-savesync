@@ -894,22 +894,26 @@ class App:
     def _summary(self, chosen: Mapping[str, Choice]) -> str:
         t = self.t
         lines = []
-        for choice, key in (
-            (Choice.USE_PSP, "confirm_to_pc"), (Choice.USE_PC, "confirm_to_psp")
+        for choice, text in (
+            (Choice.USE_PSP, "confirm_to_pc"), (Choice.USE_PC, "confirm_to_psp"),
+            (Choice.DELETE, "confirm_delete"),
         ):
-            count = sum(c is choice for c in chosen.values())
-            if count:
-                lines.append(t(key, n=count))
-        deleted = [clean(self.shown[k].name) for k, c in chosen.items() if c is Choice.DELETE]
-        if deleted:
-            lines.append(t("confirm_delete", names=", ".join(deleted)))
+            names = [self._full_name(k) for k, c in chosen.items() if c is choice]
+            if names:
+                lines += [t(text, n=len(names)), *(f"   •  {n}" for n in names), ""]
         hidden = sum(not self._matches(self.shown[k]) for k in chosen)
         if hidden:
             lines.append(t("confirm_hidden", n=hidden))
         undecided = sum(c is None for c in self.choices.values())
         if undecided:
             lines.append(t("confirm_left", n=undecided))
-        return "\n".join([*lines, "", t("confirm_note")])
+        return "\n".join([*lines, t("confirm_note")])
+
+    def _full_name(self, key: str) -> str:
+        """Title and folder: a game may have several saves with one title."""
+        row = self._row(self.shown[key])
+        name = clean(self.shown[key].name)
+        return name if row.title == name else f"{row.title} ({name})"
 
     def sync(self) -> None:
         if self.busy or self.session is None:

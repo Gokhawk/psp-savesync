@@ -284,6 +284,16 @@ class WindowTest(unittest.TestCase):
         self.wait()
         self.assertIn("OTHER: kayıt artık yok", self.box.showwarning.call_args[0][1])
 
+    def test_summary_names_the_games(self):
+        make_save(self.psp, "UP", title="First game")
+        make_save(self.pc, "DOWN", title="Second game")
+        self.compare()
+        self.sync(confirm=False)
+        lines = [s.strip("• ") for s in self.box.askokcancel.call_args[0][1].split("\n")]
+        first, second = lines.index("PSP → PPSSPP: 1"), lines.index("PPSSPP → PSP kartı: 1")
+        self.assertEqual(lines[first + 1], "First game (UP)")
+        self.assertEqual(lines[second + 1], "Second game (DOWN)")
+
     def test_buttons_for_all_saves(self):
         make_save(self.psp, "NEW")
         for name in ("X1", "X2"):
