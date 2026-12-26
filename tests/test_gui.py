@@ -10,11 +10,12 @@ import zlib
 from unittest import mock
 
 from savesync import compare as compare_module
-from savesync import gui, gui_text
+from savesync import gui, gui_text, shapes
 from savesync.backup import list_backups
 from savesync.compare import Action
 from savesync.scan import scan_savedata
 from savesync.settings import (
+    load_choice,
     load_language,
     load_pc_path,
     save_language,
@@ -52,6 +53,30 @@ class TextTest(unittest.TestCase):
         reasons |= set(re.findall(r'"(the other [^"]+)"', source))
         self.assertGreater(len(reasons), 8)
         self.assertLessEqual(reasons, gui_text.TR_CORE.keys())
+
+
+def brightness(color):
+    parts = [v / 255 for v in shapes.rgb(color)]
+    parts = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in parts]
+    return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+
+
+@unittest.skipIf(gui.tk is None, "needs Tkinter")
+class ThemeTest(unittest.TestCase):
+    def test_every_text_is_readable(self):
+        for name, c in gui.theme.THEMES.items():
+            self.assertEqual(c.keys(), gui.theme.THEMES["night"].keys())
+            chosen = shapes.mix(c["surface"], c["accent"], 0.2)
+            pairs = [(c["on"], c["accent"]), (c["blue"], c["bg"]),
+                     (c["text"], chosen), (c["muted"], chosen)]
+            pairs += [(c["text"], c[b]) for b in ("bg", "surface", "raised", "hover")]
+            pairs += [(c["muted"], c[b]) for b in ("bg", "surface")]
+            pairs += [(c[p], shapes.mix(c["surface"], c[p], 0.16))
+                      for p in ("green", "blue", "amber", "red", "muted")]
+            for pair in pairs:
+                low, high = sorted(map(brightness, pair))
+                self.assertGreaterEqual((high + 0.05) / (low + 0.05), 4.5, (name, pair))
+            self.assertIn(f"theme_{name}", gui_text.EN)
 
 
 class IconTest(unittest.TestCase):
@@ -121,6 +146,12 @@ class WindowTest(unittest.TestCase):
         self.app.sync()
         self.wait()
 
+    def listed(self):
+        return [row.key for row in self.app.view.rows]
+
+    def row(self, key):
+        return next(row for row in self.app.view.rows if row.key == key)
+
     def content(self, root, name="SAVE"):
         path = root / name / "DATA.BIN"
         return path.read_bytes() if path.exists() else None
@@ -131,11 +162,12 @@ class WindowTest(unittest.TestCase):
         make_save(self.psp, "SAME")
         make_save(self.pc, "SAME")
         self.compare()
-        self.assertEqual(self.app.tree.get_children(), ("NEW",))
-        self.assertEqual(self.app.images["NEW"].width(), 72)
-        self.app.show_all.set(True)
-        self.app._fill()
-        self.assertEqual(self.app.tree.get_children(), ("NEW", "SAME"))
+        self.assertEqual(self.listed(), ["NEW", "SAME"])
+        self.assertEqual(self.app.images["NEW"].width(), 144)
+        for name, expected in (("todo", ["NEW"]), ("ask", []), ("same", ["SAME"])):
+            self.app.filter.set(name)
+            self.app._fill()
+            self.assertEqual(self.listed(), expected)
         self.assertEqual(os.listdir(self.pc), ["SAME"])
         self.assertFalse((self.tmp / "data").exists())
 
@@ -156,12 +188,13 @@ class WindowTest(unittest.TestCase):
         self.assertEqual((self.content(self.psp), self.content(self.pc)), (b"a", b"b"))
 
         # Ticking a conflict asks for the side instead of guessing it.
-        with mock.patch.object(self.app.menu, "tk_popup") as popup:
-            self.app.toggle("SAVE")
-        self.assertTrue(popup.called)
+        self.app.toggle("SAVE")
         self.assertIsNone(self.app.choices["SAVE"])
-        self.assertEqual(self.app.menu.index("end"), 2)
-        self.app.menu.invoke(1)
+        self.assertEqual((self.app.view.current, self.app.view.opened), ("SAVE", True))
+        self.app.pick("SAVE", 0)
+        self.app.pick("SAVE", 0)  # a second click takes it back
+        self.assertIsNone(self.app.choices["SAVE"])
+        self.app.pick("SAVE", 1)
         self.assertIs(self.app.choices["SAVE"], Choice.USE_PC)
         self.sync()
         self.assertEqual((self.content(self.psp), self.content(self.pc)), (b"b", b"b"))
@@ -187,14 +220,33 @@ class WindowTest(unittest.TestCase):
         make_save(self.pc, "SAVE")
         self.compare()
         self.sync()  # records the history
-        self.app.show_all.set(True)
-        self.app._fill()
         self.assertEqual(str(self.app.sync_button.cget("state")), "disabled")
-        self.assertEqual(self.app.tree.set("SAVE", "todo"), "gerek yok")
-        self.assertIn("Eşitlenecek kayıt yok", self.app.details.get())
-        self.app.tree.selection_set("SAVE")
-        self.root.update()
-        self.assertIn("Eşitlenecek kayıt yok", self.app.details.get())
+        self.assertEqual(self.row("SAVE").status, "eşit")
+        self.app.pick("SAVE", 0)
+        self.assertEqual(str(self.app.sync_button.cget("state")), "disabled")
+        note, sides = self.app._details("SAVE")
+        self.assertIn("Yedeklemek", note)
+        self.assertEqual([side.action for side in sides], ["", ""])
+        self.app.toggle("SAVE")
+        self.assertEqual(self.row("SAVE").status, "yalnızca yedekleme")
+
+    def test_missing_side_offers_to_delete(self):
+        make_save(self.psp, "SAVE", b"v1")
+        make_save(self.pc, "OTHER")
+        self.compare()
+        self.sync()
+        shutil.rmtree(self.pc / "SAVE")
+        self.compare()
+        _note, sides = self.app._details("SAVE")
+        self.assertEqual([side.action for side in sides],
+                         ["PSP'deki kaydı kullan", "Diğer kopyayı da sil"])
+        self.assertEqual(self.app.choices["SAVE"], None)
+        self.app.pick("SAVE", 1)
+        self.assertEqual(self.row("SAVE").status, "silinecek")
+        self.sync()
+        self.assertIn("SAVE", self.box.askokcancel.call_args[0][1])
+        self.assertIsNone(self.content(self.psp))
+        self.assertEqual(len(list_backups()[0]), 1)
 
     def test_back_up_only_ticked_saves(self):
         for name in ("EQUAL", "OTHER"):
@@ -247,42 +299,100 @@ class WindowTest(unittest.TestCase):
         self.app.untick_all()
         self.assertEqual(self.app.choices, {"NEW": Choice.SKIP, "X1": None, "X2": None})
 
-    def test_plain_clicks(self):
-        make_save(self.psp, "A")
-        make_save(self.psp, "B")
+    def click(self, widget, x, y):
+        widget.event_generate("<Button-1>", x=x, y=y)
+        self.root.update()  # the focus may draw the saves again
+        widget.event_generate("<ButtonRelease-1>", x=x, y=y)
+        self.root.update()
+
+    def click_spot(self, key, kind):
+        view = self.app.view
+        spot = next(s for s in view.spots if (s.key, s.kind) == (key, kind))
+        left, top, right, bottom = spot.area
+        x = left + 5 if kind == "row" else (left + right) / 2
+        self.click(view.canvas, int(x), int((top + bottom) / 2 - view.canvas.canvasy(0)))
+
+    def test_clicks_in_both_views(self):
+        for name in ("A", "B"):
+            make_save(self.psp, name, b"a")
+            make_save(self.pc, name, b"b")
+        make_save(self.psp, "NEW")
         self.compare()
         self.root.deiconify()
-        self.root.update()
-        tree = self.app.tree
-        x, y, _w, h = tree.bbox("A", "#0")
-
-        def click(tree, x, y):
-            tree.event_generate("<Button-1>", x=x, y=y)
-            tree.event_generate("<ButtonRelease-1>", x=x, y=y)
+        view = self.app.view
+        for mode in gui.MODES:
+            self.app.set_view(mode)
             self.root.update()
+            self.assertEqual(load_choice("view", gui.MODES), mode)
+            self.click_spot("NEW", "tick")
+            self.assertIs(self.app.choices["NEW"], Choice.SKIP)
+            self.click_spot("NEW", "tick")
+            self.assertIs(self.app.choices["NEW"], Choice.USE_PSP)
+            self.click_spot("A", "row")  # only shows the details
+            self.assertTrue(view.opened)
+            self.assertIsNone(self.app.choices["A"])
+            self.click_spot("A", "side 1")
+            self.assertIs(self.app.choices["A"], Choice.USE_PC)
+            self.click_spot("A", "side 1")
+            self.assertIsNone(self.app.choices["A"])
+            self.click_spot("A", "row")
+            self.assertFalse(view.opened)
+            # The absent side of a new save does nothing, not even close it.
+            self.click_spot("NEW", "row")
+            self.click_spot("NEW", "side 1")
+            self.assertTrue(view.opened)
+            self.assertIs(self.app.choices["NEW"], Choice.USE_PSP)
+            self.click_spot("NEW", "row")
 
-        click(tree, x + 15, y + h // 2)
-        self.assertIs(self.app.choices["A"], Choice.SKIP)
-        click(tree, x + 200, y + h // 2)  # the name only shows the details
-        self.assertIs(self.app.choices["A"], Choice.SKIP)
-        with mock.patch.object(self.app.menu, "tk_popup") as popup:
-            x, y, _w, h = tree.bbox("B", "todo")
-            click(tree, x + 10, y + h // 2)
-        self.assertTrue(popup.called)
+    def test_keyboard(self):
+        for name in ("A", "B", "C"):
+            make_save(self.psp, name, b"a")
+            make_save(self.pc, name, b"b")
+        self.compare()
+        view = self.app.view
+        for step, expected in ((1, "A"), (1, "B"), (5, "C"), (1, "C"), (-9, "A")):
+            view._move(step)
+            self.assertEqual(view.current, expected)
+        view._on_current(lambda key: self.app.pick(key, 1))
+        self.assertIs(self.app.choices["A"], Choice.USE_PC)
+        view._on_current(self.app.toggle)
+        self.assertIsNone(self.app.choices["A"])
 
+    def test_backups_are_ticked_with_plain_clicks(self):
+        make_save(self.psp, "A")
+        make_save(self.psp, "B")
         self.box.askokcancel.return_value = True
         self.app.backup("PSP")
         self.wait()
-        self.app.tabs.select(1)
+        self.root.deiconify()
+        self.app.show_page("backups")
         self.root.update()
         tree = self.app.backup_tree
         rows = tree.get_children()
         for row in rows:
             x, y, _w, h = tree.bbox(row, "game")
-            click(tree, x + 10, y + h // 2)
+            self.click(tree, x + 10, y + h // 2)
         self.assertEqual(set(tree.selection()), set(rows))
-        click(tree, x + 10, y + h // 2)
+        self.click(tree, x + 10, y + h // 2)
         self.assertEqual(tree.selection(), rows[:1])
+
+    def test_themes(self):
+        make_save(self.psp, "SAVE")
+        self.compare()
+        self.app.toggle("SAVE")
+        self.app.view.open("SAVE")
+        self.root.deiconify()
+        for name in gui.theme.THEMES:
+            self.app.set_theme(name)
+            self.root.update()
+            self.assertEqual(self.root.cget("background"), gui.theme.THEMES[name]["bg"])
+            self.assertEqual(gui.saved_theme(), name)
+            self.assertIs(self.app.choices["SAVE"], Choice.SKIP)
+            self.assertTrue(self.app.view.opened)
+        (data_dir() / "gui.json").write_text('{"theme": "gone", "view": 3}')
+        self.assertEqual(gui.saved_theme(), gui.theme.DEFAULT)
+        self.assertIsNone(load_choice("view", gui.MODES))
+        self.app.set_theme(gui.theme.DEFAULT)
 
     def test_change_after_compare_is_not_overwritten(self):
         make_save(self.psp, "SAVE", b"v1")
@@ -356,13 +466,10 @@ class WindowTest(unittest.TestCase):
         make_save(self.psp, "SAVE", b"a", SAVEDATA_DETAIL="Level 7\nTime 01:00 " + "x " * 200)
         make_save(self.pc, "SAVE", b"b", SAVEDATA_DETAIL="Level 9")
         self.compare()
-        heights = {v.get().count("\n") for v in self.app.panels.values()}
-        self.app.tree.selection_set("SAVE")
-        self.root.update()
-        self.assertIn("Level 7", self.app.panels["psp"].get())
-        self.assertIn("Level 9", self.app.panels["pc"].get())
-        heights |= {v.get().count("\n") for v in self.app.panels.values()}
-        self.assertEqual(heights, {gui.PANEL_LINES - 1})
+        _note, (psp, pc) = self.app._details("SAVE")
+        self.assertIn("Level 7", " ".join(psp.lines))
+        self.assertIn("Level 9", " ".join(pc.lines))
+        self.assertLessEqual(len(psp.lines), 4)
 
     def test_search(self):
         make_save(self.psp, "ULUS00001", title="GÖREV İstanbul")
@@ -370,7 +477,7 @@ class WindowTest(unittest.TestCase):
         self.compare()
         for text, expected in (("gorev", 1), ("ISTANBUL görev", 1), ("ulus", 2), ("zzz", 0)):
             self.app.search.set(text)
-            self.assertEqual(len(self.app.tree.get_children()), expected, text)
+            self.assertEqual(len(self.listed()), expected, text)
         # The summary must mention what the search hides.
         self.sync(confirm=False)
         self.assertIn("görünmeyen", self.box.askokcancel.call_args[0][1])
@@ -388,12 +495,14 @@ class WindowTest(unittest.TestCase):
         self.app.close()
         self.root = gui.tk.Tk()
         self.root.withdraw()
+        gui.theme.apply(self.root)
         self.app = gui.App(self.root, "tr")
         self.assertEqual(self.app.pc_path.get(), str(other))
         self.app.close()
         save_pc_path(str(self.tmp / "gone"))
         self.root = gui.tk.Tk()
         self.root.withdraw()
+        gui.theme.apply(self.root)
         self.app = gui.App(self.root, "tr")
         self.assertEqual(self.app.pc_path.get(), str(self.pc))
 
@@ -455,7 +564,8 @@ class WindowTest(unittest.TestCase):
         self.app.set_choice(["SAVE"], Choice.USE_PSP)
         self.app.set_language("en")
         self.assertEqual(load_language(), "en")
-        self.assertEqual(self.app.tree.set("SAVE", "todo"), "Use the PSP save  ▾")
+        self.assertEqual(self.row("SAVE").status, "PSP → PPSSPP")
+        self.assertEqual(self.app._details("SAVE")[1][0].action, "Use the PSP save")
         self.sync()
         self.assertEqual(self.content(self.pc), b"a")
 

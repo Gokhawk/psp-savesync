@@ -1,4 +1,4 @@
-"""Colours and ttk styles of the window."""
+"""Colour themes and ttk styles of the window."""
 
 import contextlib
 import sys
@@ -6,22 +6,55 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import font, ttk
 
-BG = "#12161f"
-SURFACE = "#1b2130"
-RAISED = "#27304a"
-HOVER = "#323d5c"
-BORDER = "#36415e"
-TEXT = "#e8ecf5"
-MUTED = "#98a5c0"
-FAINT = "#5f6b85"
-ACCENT = "#2f6fe4"
-ACCENT_HOVER = "#4280ec"
-SELECT = "#2a4478"
-BLUE = "#7db4ff"
-GREEN = "#66d492"
-AMBER = "#ffc861"
-RED = "#ff8b8b"
-ASK_BG = "#352d1a"
+from . import shapes
+from .shapes import mix
+
+# "on" is the text on the accent colour.
+THEMES = {
+    "night": {
+        "bg": "#12161f", "surface": "#1b2130", "raised": "#27304a", "hover": "#323d5c",
+        "line": "#2c3650", "text": "#e8ecf5", "muted": "#98a5c0", "accent": "#2f6fe4",
+        "on": "#ffffff", "green": "#66d492", "blue": "#7db4ff", "amber": "#ffc861",
+        "red": "#ff8b8b",
+    },
+    "black": {
+        "bg": "#000000", "surface": "#101215", "raised": "#1e2126", "hover": "#2b2f36",
+        "line": "#25292f", "text": "#f2f4f5", "muted": "#9aa1a9", "accent": "#35d0a0",
+        "on": "#00130c", "green": "#62dba4", "blue": "#79b8ff", "amber": "#ffcb57",
+        "red": "#ff8a8a",
+    },
+    "light": {
+        "bg": "#eef1f6", "surface": "#ffffff", "raised": "#e0e6f0", "hover": "#d0d9e8",
+        "line": "#cfd7e4", "text": "#1a2131", "muted": "#525d74", "accent": "#2563eb",
+        "on": "#ffffff", "green": "#126b35", "blue": "#1d4ed8", "amber": "#854a00",
+        "red": "#b01f1f",
+    },
+    "purple": {
+        "bg": "#160e2a", "surface": "#231741", "raised": "#35245e", "hover": "#463179",
+        "line": "#3a2a63", "text": "#f1ecff", "muted": "#b3a5d6", "accent": "#7c4df0",
+        "on": "#ffffff", "green": "#74dfa6", "blue": "#9cc0ff", "amber": "#ffcf70",
+        "red": "#ff93a8",
+    },
+    "brown": {
+        "bg": "#1b1613", "surface": "#28201b", "raised": "#3a2f27", "hover": "#4b3d32",
+        "line": "#403329", "text": "#f5ece3", "muted": "#bba899", "accent": "#e59a4c",
+        "on": "#1f140a", "green": "#9ed27a", "blue": "#93bfe6", "amber": "#f7cd62",
+        "red": "#f59583",
+    },
+}
+DEFAULT = "night"
+TICK = 20  # side of a tick box at normal scaling
+
+_colors = dict(THEMES[DEFAULT])
+
+
+def color(name: str) -> str:
+    """A colour of the theme in use."""
+    return _colors[name]
+
+
+def is_dark() -> bool:
+    return sum(shapes.rgb(_colors["bg"])) < 3 * 128
 
 
 def _fonts(root) -> None:
@@ -31,7 +64,8 @@ def _fonts(root) -> None:
     family = base.cget("family")
     for name, factor, weight in (
         ("SaveSyncTitle", 1.7, "bold"), ("SaveSyncHeading", 1.15, "bold"),
-        ("SaveSyncBold", 1.0, "bold"),
+        ("SaveSyncBold", 1.0, "bold"), ("SaveSyncSmall", 0.9, "normal"),
+        ("SaveSyncSmallBold", 0.9, "bold"),
     ):
         values = {"family": family, "size": unit * round(size * factor), "weight": weight}
         if name in font.names(root):
@@ -47,56 +81,56 @@ def scale(root) -> float:
     return max(1.0, root.winfo_fpixels("1i") / 96) if sys.platform == "win32" else 1.0
 
 
-def tick_width(root) -> int:
-    """Width of the clickable tick box, with the space around it."""
-    return round(34 * scale(root))
+def tick_image(root, ticked: bool):
+    """A tick box in the colours of the theme."""
+    return tk.PhotoImage(master=root, data=tick_data(round(TICK * scale(root)), ticked))
 
 
-def tick_image(root, ticked: bool | None, icon=None, icon_width: int = 0):
-    """A tick box, with the save's icon next to it. None draws no box."""
-    space, side = tick_width(root), round(18 * scale(root))
-    height = max(side, icon.height() if icon else 0)
-    image = tk.PhotoImage(master=root, width=space + icon_width, height=height)
-    if ticked is not None:
-        x, y = (space - side) // 2, (height - side) // 2
-        image.put(ACCENT_HOVER if ticked else MUTED, to=(x, y, x + side, y + side))
-        if ticked:
-            pen = max(2, side // 8)
-            start, corner, end = side // 5, side * 2 // 5, side * 4 // 5
-            for i in range(start, end + 1):
-                down = side * 3 // 4 - pen + 1 - abs(i - corner)
-                image.put("#ffffff", to=(x + i, y + down - 1, x + i + pen, y + down + pen - 1))
-        else:
-            edge = max(2, side // 9)
-            image.put(RAISED, to=(x + edge, y + edge, x + side - edge, y + side - edge))
-    if icon:
-        image.tk.call(image, "copy", icon, "-to", space, (height - icon.height()) // 2)
-    return image
+def tick_data(size: int, ticked: bool) -> bytes:
+    if ticked:
+        return shapes.tick_box(size, color("accent"), color("accent"), color("on"))
+    return shapes.tick_box(size, color("bg"), color("muted"))
+
+
+def swatch(root, name: str):
+    """A dot in the colours of a theme."""
+    size, palette = round(16 * scale(root)), THEMES[name]
+    data = shapes.box(size, size, size // 2, palette["accent"], palette["bg"], 3)
+    return tk.PhotoImage(master=root, data=data)
+
+
+def dot(root, name: str):
+    size = round(10 * scale(root))
+    data = shapes.box(size, size, size // 2, color(name))
+    return tk.PhotoImage(master=root, data=data)
 
 
 def decorate(window) -> None:
-    """Icon and, on Windows, a dark title bar."""
+    """Icon and, on Windows, a title bar that suits the theme."""
     with contextlib.suppress(tk.TclError, OSError):
         data = (Path(__file__).parent / "icon.png").read_bytes()
         window.savesync_icon = tk.PhotoImage(master=window, data=data)
         window.iconphoto(True, window.savesync_icon)
-    dark_title_bar(window)
+    title_bar(window)
 
 
-def dark_title_bar(window) -> None:
+def title_bar(window) -> None:
     if sys.platform == "win32":
         from . import windows
 
-        windows.dark_title_bar(window)
+        windows.dark_title_bar(window, is_dark())
 
 
-def apply(root) -> None:
+def apply(root, name: str = DEFAULT) -> None:
+    """Use a theme. Widgets that are not ttk must be built again."""
+    _colors.update(THEMES[name])
+    c = color
     _fonts(root)
-    root.configure(background=BG)
+    root.configure(background=c("bg"))
     # The drop-down list of a combobox is a plain Tk widget.
     for option, value in (
-        ("background", RAISED), ("foreground", TEXT),
-        ("selectBackground", ACCENT), ("selectForeground", "#ffffff"),
+        ("background", c("raised")), ("foreground", c("text")),
+        ("selectBackground", c("accent")), ("selectForeground", c("on")),
         ("borderWidth", 0),
     ):
         root.option_add(f"*TCombobox*Listbox.{option}", value)
@@ -104,106 +138,152 @@ def apply(root) -> None:
     style = ttk.Style(root)
     style.theme_use("clam")
     style.configure(
-        ".", background=BG, foreground=TEXT, bordercolor=BORDER, lightcolor=BG,
-        darkcolor=BG, troughcolor=SURFACE, fieldbackground=SURFACE, insertcolor=TEXT,
-        selectbackground=ACCENT, selectforeground="#ffffff", focuscolor=ACCENT,
+        ".", background=c("bg"), foreground=c("text"), bordercolor=c("line"),
+        lightcolor=c("bg"), darkcolor=c("bg"), troughcolor=c("bg"),
+        fieldbackground=c("surface"), insertcolor=c("text"),
+        selectbackground=c("accent"), selectforeground=c("on"), focuscolor=c("accent"),
     )
-    style.configure("Card.TFrame", background=SURFACE)
-    style.configure("Card.TLabel", background=SURFACE)
-    style.configure("CardMuted.TLabel", background=SURFACE, foreground=MUTED)
-    style.configure("Panel.TFrame", background=BG)
-    style.configure("Panel.TLabel", background=BG)
-    style.configure("PanelTitle.TLabel", background=BG, foreground=MUTED, font="SaveSyncBold")
-    style.configure("Muted.TLabel", foreground=MUTED)
+    style.configure("Muted.TLabel", foreground=c("muted"))
     style.configure("Title.TLabel", font="SaveSyncTitle")
-    style.configure("Heading.TLabel", background=SURFACE, font="SaveSyncHeading")
-    style.configure("Empty.TLabel", background=SURFACE, foreground=MUTED,
-                    font="SaveSyncHeading")
+    style.configure("Heading.TLabel", font="SaveSyncHeading")
+    style.configure("Empty.TLabel", foreground=c("muted"), font="SaveSyncHeading")
 
-    def button(name: str, normal: str, hover: str, text: str, padding) -> None:
-        style.configure(
-            name, background=normal, foreground=text, bordercolor=normal,
-            lightcolor=normal, darkcolor=normal, relief="flat", padding=padding,
-        )
+    images = root.__dict__.setdefault("savesync_images", {})
+    factor = scale(root)
+    radius = round(9 * factor)
+
+    def shape(fill: str, line: str | None = None, line_width: int = 1):
+        size = 2 * radius + 6
+        key = (fill, line, line_width)
+        if key not in images:
+            images[key] = tk.PhotoImage(
+                master=root, data=shapes.box(size, size, radius, fill, line, line_width)
+            )
+        return images[key]
+
+    def element(style_name: str, *pictures) -> str:
+        """An element that stretches a picture but keeps its corners."""
+        full = f"{name}.{style_name}.shape"
+        if full not in style.element_names():
+            style.element_create(
+                full, "image", *pictures, border=radius + 1, padding=0, sticky="nswe"
+            )
+        return full
+
+    def clickable(style_name: str, kind: str, normal: str, text: str, padding,
+                  line: str | None = None, hover: str | None = None, **options) -> None:
+        hover = hover or c("hover")
+        focus = c("on") if normal == c("accent") else c("blue")
+        pictures = [
+            shape(normal, line),
+            ("disabled", shape(c("bg"), c("line"))),
+            ("selected", "focus", shape(c("accent"), c("on"), 2)),
+            ("selected", shape(c("accent"))),
+            ("active", shape(hover, line)),
+            ("focus", shape(normal, focus, 2)),
+        ]
+        style.layout(style_name, [(element(style_name, *pictures), {
+            "sticky": "nswe", "children": [(f"{kind}.padding", {
+                "sticky": "nswe", "children": [(f"{kind}.label", {"sticky": "nswe"})],
+            })],
+        })])
+        style.configure(style_name, foreground=text, padding=padding, **options)
         style.map(
-            name,
-            background=[("disabled", SURFACE), ("active", hover)],
-            foreground=[("disabled", FAINT)],
-            bordercolor=[("disabled", BORDER), ("focus", BLUE), ("active", hover)],
-            lightcolor=[("disabled", SURFACE), ("active", hover)],
-            darkcolor=[("disabled", SURFACE), ("active", hover)],
+            style_name, background=[],
+            foreground=[("disabled", mix(c("muted"), c("bg"), 0.45)), ("selected", c("on"))],
         )
 
-    button("TButton", RAISED, HOVER, TEXT, (14, 7))
-    button("Accent.TButton", ACCENT, ACCENT_HOVER, "#ffffff", (20, 8))
-    button("Language.TButton", BG, RAISED, MUTED, (10, 4))
-    button("LanguageOn.TButton", RAISED, HOVER, TEXT, (10, 4))
-    button("Big.TButton", RAISED, ACCENT, TEXT, (30, 16))
-    style.configure("Accent.TButton", font="SaveSyncBold")
-    style.configure("Big.TButton", font="SaveSyncHeading")
+    accent_hover = mix(c("accent"), "#ffffff", 0.14)
+    clickable("TButton", "Button", c("raised"), c("text"), (14, 7))
+    clickable("Accent.TButton", "Button", c("accent"), c("on"), (20, 8),
+              hover=accent_hover, font="SaveSyncBold")
+    clickable("Big.TButton", "Button", c("raised"), c("text"), (30, 16),
+              font="SaveSyncHeading", anchor="center")
+    clickable("Device.TButton", "Button", c("surface"), c("text"), (14, 9),
+              line=c("line"), hover=c("raised"), anchor="w")
+    clickable("Chip.TRadiobutton", "Radiobutton", c("raised"), c("text"), (13, 5))
 
-    style.configure("TCombobox", background=RAISED, arrowcolor=TEXT, foreground=TEXT,
-                    fieldbackground=RAISED, lightcolor=RAISED, darkcolor=RAISED, padding=6)
-    style.map(
-        "TCombobox",
-        fieldbackground=[("disabled", SURFACE), ("readonly", RAISED)],
-        background=[("disabled", SURFACE), ("active", HOVER)],
-        foreground=[("disabled", FAINT)], arrowcolor=[("disabled", FAINT)],
-        bordercolor=[("focus", ACCENT)],
-        lightcolor=[("disabled", SURFACE)], darkcolor=[("disabled", SURFACE)],
-        selectbackground=[("readonly", RAISED)], selectforeground=[("readonly", TEXT)],
+    # The page names: a line below the open one.
+    height, thick = round(24 * factor), round(3 * factor)
+    for line in ("accent", "muted", "bg"):
+        key = ("underline", c(line))
+        if key not in images:
+            images[key] = tk.PhotoImage(
+                master=root, data=shapes.underline(height, thick, c(line))
+            )
+    nav = f"{name}.nav.line"
+    if nav not in style.element_names():
+        style.element_create(
+            nav, "image", images["underline", c("bg")],
+            ("selected", images["underline", c("accent")]),
+            ("focus", images["underline", c("muted")]),
+            ("active", images["underline", c("muted")]),
+            border=(0, 0, 0, thick), padding=0, sticky="nswe",
+        )
+    style.layout("Nav.TRadiobutton", [(nav, {"sticky": "nswe", "children": [
+        ("Radiobutton.padding", {"sticky": "nswe", "children": [
+            ("Radiobutton.label", {"sticky": "nswe"})]})]})])
+    style.configure("Nav.TRadiobutton", foreground=c("muted"), padding=(2, 4, 2, 8),
+                    font="SaveSyncHeading")
+    style.map("Nav.TRadiobutton", background=[],
+              foreground=[("selected", c("text")), ("active", c("text"))])
+
+    field = element(
+        "field", shape(c("raised")), ("focus", shape(c("raised"), c("accent"), 2)),
     )
-    style.configure("TEntry", fieldbackground=RAISED, padding=6)
-    for name in ("TEntry", "TCombobox"):
+    key = ("arrow", c("text"))
+    if key not in images:
+        images[key] = tk.PhotoImage(
+            master=root, data=shapes.arrow(round(14 * factor), c("text"))
+        )
+    arrow = f"{name}.arrow"
+    if arrow not in style.element_names():
+        style.element_create(arrow, "image", images[key], padding=0, sticky="")
+    style.layout("TEntry", [(field, {"sticky": "nswe", "children": [
+        ("Entry.padding", {"sticky": "nswe", "children": [
+            ("Entry.textarea", {"sticky": "nswe"})]})]})])
+    style.layout("TCombobox", [(field, {"sticky": "nswe", "children": [
+        (arrow, {"side": "right", "sticky": ""}),
+        ("Combobox.padding", {"expand": "1", "sticky": "nswe", "children": [
+            ("Combobox.textarea", {"sticky": "nswe"})]})]})])
+    style.configure("TEntry", padding=(10, 7))
+    style.configure("TCombobox", padding=(10, 7), foreground=c("text"))
+    style.map("TCombobox", background=[], foreground=[("disabled", c("muted"))])
+    for name_ in ("TEntry", "TCombobox"):
         # clam greys the selection of an unfocused field.
-        style.map(name, **{
-            "selectbackground": [("readonly", RAISED), ("!focus", ACCENT)],
-            "selectforeground": [("readonly", TEXT), ("!focus", "#ffffff")],
+        style.map(name_, **{
+            "selectbackground": [("readonly", c("raised")), ("!focus", c("raised"))],
+            "selectforeground": [("readonly", c("text")), ("!focus", c("text"))],
         })
-    style.configure("TCheckbutton", background=SURFACE, foreground=MUTED,
-                    indicatorbackground=RAISED, indicatorforeground="#ffffff",
-                    upperbordercolor=BORDER, lowerbordercolor=BORDER, indicatormargin=4)
-    style.map("TCheckbutton", background=[("active", SURFACE)],
-              foreground=[("active", TEXT)],
-              indicatorbackground=[("selected", ACCENT), ("active", HOVER)])
 
-    style.configure("TNotebook", background=BG, borderwidth=0, tabmargins=0,
-                    bordercolor=SURFACE, lightcolor=SURFACE, darkcolor=SURFACE)
-    style.configure("TNotebook.Tab", background=BG, foreground=MUTED, padding=(18, 8),
-                    bordercolor=BG, lightcolor=BG, font="SaveSyncBold")
-    style.map(
-        "TNotebook.Tab", background=[("selected", SURFACE), ("active", RAISED)],
-        foreground=[("selected", TEXT), ("active", TEXT)], expand=[("selected", (0, 0, 0, 0))],
-        padding=[("selected", (18, 8))], lightcolor=[("selected", SURFACE)],
-        bordercolor=[("selected", SURFACE)],
-    )
-
-    style.configure("Treeview", background=SURFACE, fieldbackground=SURFACE,
-                    foreground=TEXT, borderwidth=0, bordercolor=SURFACE,
-                    lightcolor=SURFACE, darkcolor=SURFACE, rowheight=round(32 * scale(root)))
-    style.configure("Saves.Treeview", rowheight=round(50 * scale(root)), indent=0)
-    style.map("Treeview", background=[("selected", SELECT)],
-              foreground=[("selected", "#ffffff")])
-    style.configure("Treeview.Heading", background=SURFACE, foreground=MUTED,
-                    relief="flat", padding=(6, 8), bordercolor=SURFACE,
-                    lightcolor=SURFACE, darkcolor=SURFACE)
-    style.map("Treeview.Heading", background=[("active", SURFACE)])
-    style.configure("Backups.Treeview", indent=0)
-    # No expander arrow: the lists are flat.
-    for name in ("Saves.Treeview.Item", "Backups.Treeview.Item"):
-        style.layout(name, [("Treeitem.padding", {"sticky": "nswe", "children": [
-            ("Treeitem.image", {"side": "left", "sticky": ""}),
-            ("Treeitem.text", {"side": "left", "sticky": ""}),
-        ]})])
-        style.configure(name, padding=(6, 0))
+    line = font.nametofont("TkDefaultFont", root).metrics("linespace")
+    select = mix(c("surface"), c("accent"), 0.32)
+    style.configure("Treeview", background=c("surface"), fieldbackground=c("surface"),
+                    foreground=c("text"), borderwidth=0, bordercolor=c("surface"),
+                    lightcolor=c("surface"), darkcolor=c("surface"), indent=0,
+                    rowheight=max(round(34 * factor), line + 14))
+    style.map("Treeview", background=[("selected", select)],
+              foreground=[("selected", c("text"))])
+    style.configure("Treeview.Heading", background=c("surface"), foreground=c("muted"),
+                    relief="flat", padding=(6, 8), bordercolor=c("surface"),
+                    lightcolor=c("surface"), darkcolor=c("surface"))
+    style.map("Treeview.Heading", background=[("active", c("surface"))])
+    # No expander arrow: the list is flat.
+    style.layout("Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
+        ("Treeitem.image", {"side": "left", "sticky": ""}),
+        ("Treeitem.text", {"side": "left", "sticky": ""}),
+    ]})])
+    style.configure("Treeview.Item", padding=(12, 0))
 
     style.layout("Vertical.TScrollbar", [("Vertical.Scrollbar.trough", {
         "sticky": "ns", "children": [
             ("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
-    style.configure("Vertical.TScrollbar", background=RAISED, troughcolor=SURFACE,
-                    bordercolor=SURFACE, lightcolor=RAISED, darkcolor=RAISED,
+    style.configure("Vertical.TScrollbar", background=c("raised"), troughcolor=c("bg"),
+                    bordercolor=c("bg"), lightcolor=c("raised"), darkcolor=c("raised"),
                     gripcount=0, arrowsize=10)
-    style.map("Vertical.TScrollbar", background=[("disabled", SURFACE), ("active", HOVER)],
-              lightcolor=[("disabled", SURFACE)], darkcolor=[("disabled", SURFACE)])
-    style.configure("Horizontal.TProgressbar", background=ACCENT, troughcolor=SURFACE,
-                    bordercolor=SURFACE, lightcolor=ACCENT, darkcolor=ACCENT, thickness=6)
+    style.map("Vertical.TScrollbar",
+              background=[("disabled", c("bg")), ("active", c("hover"))],
+              lightcolor=[("disabled", c("bg"))], darkcolor=[("disabled", c("bg"))])
+    style.configure("Horizontal.TProgressbar", background=c("accent"),
+                    troughcolor=c("surface"), bordercolor=c("surface"),
+                    lightcolor=c("accent"), darkcolor=c("accent"), thickness=6)

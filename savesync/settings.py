@@ -1,6 +1,7 @@
 """Preferences of the window. Losing them is harmless."""
 
 import json
+from collections.abc import Iterable
 
 from .fsops import write_file_atomic
 from .state import data_dir
@@ -23,9 +24,18 @@ def _save(key: str, value: str) -> None:
     write_file_atomic(data_dir() / "gui.json", json.dumps(data).encode())
 
 
+def load_choice(key: str, allowed: Iterable[str]) -> str | None:
+    """A saved choice such as the language, if it is still a valid one."""
+    value = _load().get(key)
+    return value if isinstance(value, str) and value in allowed else None
+
+
+def save_choice(key: str, value: str) -> None:
+    _save(key, value)
+
+
 def load_language() -> str | None:
-    language = _load().get("language")
-    return language if isinstance(language, str) and language in LANGUAGES else None
+    return load_choice("language", LANGUAGES)
 
 
 def save_language(language: str) -> None:

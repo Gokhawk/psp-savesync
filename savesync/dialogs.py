@@ -9,7 +9,7 @@ _MAX_LINES = 14
 
 
 def _show(parent, title: str, text: str, color: str, ok: str, cancel: str | None) -> bool:
-    window = tk.Toplevel(parent, background=theme.SURFACE)
+    window = tk.Toplevel(parent, background=theme.color("bg"))
     window.withdraw()
     window.title(title)
     window.transient(parent)
@@ -22,11 +22,11 @@ def _show(parent, title: str, text: str, color: str, ok: str, cancel: str | None
         window.destroy()
 
     tk.Frame(window, background=color, height=4).pack(fill="x")
-    body = ttk.Frame(window, style="Card.TFrame", padding=(24, 18, 24, 20))
+    body = ttk.Frame(window, padding=(24, 18, 24, 20))
     body.pack(fill="both", expand=True)
     ttk.Label(body, text=title, style="Heading.TLabel").pack(anchor="w", pady=(0, 10))
 
-    buttons = ttk.Frame(body, style="Card.TFrame")
+    buttons = ttk.Frame(body)
     buttons.pack(side="bottom", fill="x", pady=(18, 0))
     accept = ttk.Button(buttons, text=ok, style="Accent.TButton", command=lambda: close(True))
     accept.pack(side="right")
@@ -36,13 +36,13 @@ def _show(parent, title: str, text: str, color: str, ok: str, cancel: str | None
         )
 
     if text.count("\n") < _MAX_LINES:
-        ttk.Label(body, text=text, style="Card.TLabel", wraplength=round(480 * theme.scale(parent)), justify="left").pack(
-            anchor="w"
-        )
+        ttk.Label(
+            body, text=text, wraplength=round(480 * theme.scale(parent)), justify="left"
+        ).pack(anchor="w")
     else:
         area = tk.Text(
-            body, width=70, height=_MAX_LINES, wrap="word", background=theme.BG,
-            foreground=theme.TEXT, font="TkDefaultFont", relief="flat",
+            body, width=70, height=_MAX_LINES, wrap="word", background=theme.color("surface"),
+            foreground=theme.color("text"), font="TkDefaultFont", relief="flat",
             highlightthickness=0, padx=10, pady=8,
         )
         bar = ttk.Scrollbar(body, command=area.yview)
@@ -60,7 +60,7 @@ def _show(parent, title: str, text: str, color: str, ok: str, cancel: str | None
     x = parent.winfo_rootx() + (parent.winfo_width() - window.winfo_reqwidth()) // 2
     y = parent.winfo_rooty() + (parent.winfo_height() - window.winfo_reqheight()) // 3
     window.geometry(f"+{max(0, x)}+{max(0, y)}")
-    theme.dark_title_bar(window)
+    theme.title_bar(window)
     window.deiconify()
     window.wait_visibility()
     window.grab_set()
@@ -70,16 +70,16 @@ def _show(parent, title: str, text: str, color: str, ok: str, cancel: str | None
 
 
 def showinfo(title: str, text: str, parent, ok: str) -> None:
-    _show(parent, title, text, theme.GREEN, ok, None)
+    _show(parent, title, text, theme.color("green"), ok, None)
 
 
 def showwarning(title: str, text: str, parent, ok: str) -> None:
-    _show(parent, title, text, theme.AMBER, ok, None)
+    _show(parent, title, text, theme.color("amber"), ok, None)
 
 
 def showerror(title: str, text: str, parent, ok: str) -> None:
-    _show(parent, title, text, theme.RED, ok, None)
+    _show(parent, title, text, theme.color("red"), ok, None)
 
 
 def askokcancel(title: str, text: str, parent, ok: str, cancel: str) -> bool:
-    return _show(parent, title, text, theme.ACCENT, ok, cancel)
+    return _show(parent, title, text, theme.color("accent"), ok, cancel)

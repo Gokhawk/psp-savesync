@@ -55,12 +55,12 @@ def prepare_process() -> None:
             continue  # cosmetic, and missing on old versions
 
 
-def dark_title_bar(window) -> None:
+def dark_title_bar(window, dark: bool = True) -> None:
     try:
         window.update_idletasks()
         handle = wintypes.HWND(ctypes.windll.user32.GetParent(
             wintypes.HWND(window.winfo_id())))
-        value = ctypes.c_int(1)
+        value = ctypes.c_int(dark)
         ctypes.WinDLL("dwmapi").DwmSetWindowAttribute(
             handle, _DARK_TITLE_BAR, ctypes.byref(value), ctypes.sizeof(value)
         )

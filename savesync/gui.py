@@ -37,9 +37,10 @@ from .session import (
 )
 from .settings import (
     LANGUAGES,
+    load_choice,
     load_language,
     load_pc_path,
-    save_language,
+    save_choice,
     save_pc_path,
 )
 from .sync import Choice, default_choice, newest_date
@@ -50,22 +51,23 @@ try:
     from tkinter import filedialog, ttk
 
     from . import dialogs, theme
+    from .saves_view import MODES, ICON_SIZE, Row, SavesView, Side
 except ImportError:
     tk = None
 
 MAX_ICON_BYTES = 1024 * 1024
 MAX_ICON_SIDE = 512
-ICON_WIDTH = 72
 CARD_CHECK_SECONDS = 2
-PANEL_LINES = 4
 KEEP_CHOICES = (1, 2, 3, 5, 10, 20)
-HIDDEN = {Action.NONE, Action.RECORD, Action.IGNORE}
-TAGS = {
-    Action.PSP_TO_PC: "to_pc",
-    Action.PC_TO_PSP: "to_psp",
-    Action.SKIP: "skipped",
-    **dict.fromkeys(NEEDS_USER, "ask"),
-    **dict.fromkeys(HIDDEN, "dim"),
+PAGES = ("saves", "backups", "settings")
+SIDES = ("psp", "pc")
+PENDING = {Action.PSP_TO_PC, Action.PC_TO_PSP}
+EQUAL = {Action.NONE, Action.RECORD}
+FILTERS: dict[str, Callable[[Decision], bool]] = {
+    "all": lambda d: True,
+    "todo": lambda d: d.action in PENDING,
+    "ask": lambda d: d.action in NEEDS_USER,
+    "same": lambda d: d.action in EQUAL,
 }
 
 
@@ -87,10 +89,27 @@ def is_ticked(choice: Choice | None) -> bool:
     return choice not in (None, Choice.SKIP)
 
 
-def remember_language(language: str) -> None:
-    # Not worth a message: the question is simply asked again next time.
+def order(d: Decision) -> int:
+    """Saves that need attention come first."""
+    for n, group in enumerate((NEEDS_USER, PENDING, {Action.SKIP}, EQUAL)):
+        if d.action in group:
+            return n
+    return 4
+
+
+def short_path(path: str) -> str:
+    """A path without its usual end, and with ~ for the home folder."""
+    home = os.path.expanduser("~")
+    if path == home or path.startswith(home + os.sep):
+        path = "~" + path[len(home):]
+    end = os.path.join(os.sep, "PSP", "SAVEDATA")
+    return path[:-len(end)] if path.endswith(end) and len(path) > len(end) else path
+
+
+def remember(key: str, value: str) -> None:
+    # Not worth a message: only a preference is lost.
     with contextlib.suppress(OSError):
-        save_language(language)
+        save_choice(key, value)
 
 
 def read_icon(save: Save | None) -> bytes | None:
@@ -127,8 +146,6 @@ class App:
         self.choices: dict[str, Choice | None] = {}
         self.marked: set[str] = set()  # ticked, but only to be backed up
         self.images: dict[str, tk.PhotoImage] = {}
-        self.ticks: dict[tuple, tk.PhotoImage] = {}
-        self.pressed = ("", "")
         self.backups: dict[str, Backup] = {}
         self.events: queue.Queue = queue.Queue()
         self.busy = False
@@ -136,15 +153,17 @@ class App:
         self.psp_path = tk.StringVar(root)
         self.pc_path = tk.StringVar(root)
         self.status = tk.StringVar(root)
-        self.details = tk.StringVar(root)
-        self.panels = {side: tk.StringVar(root) for side in ("psp", "pc")}
+        self.page = tk.StringVar(root, value=PAGES[0])
+        self.filter = tk.StringVar(root, value="all")
+        self.view_mode = tk.StringVar(root, value=load_choice("view", MODES) or MODES[0])
+        self.theme = tk.StringVar(root, value=saved_theme())
+        self.language_choice = tk.StringVar(root, value=language)
         self.search = tk.StringVar(root)
         self.search.trace_add("write", lambda *_: self._on_search())
         self.backup_summary = tk.StringVar(root)
         self.keep = tk.StringVar(root, value="5")
         self.damaged: set[str] = set()
         self.chooser: subprocess.Popen | None = None
-        self.show_all = tk.BooleanVar(root, value=False)
         self.suggestions = [[str(p) for p in f()] for f in (suggest_psp, suggest_pc)]
         for var, found in zip((self.psp_path, self.pc_path), self.suggestions):
             if len(found) == 1:
@@ -153,6 +172,8 @@ class App:
         if saved and os.path.isdir(saved):
             self.pc_path.set(saved)
         self._build()
+        for var in (self.psp_path, self.pc_path):
+            var.trace_add("write", lambda *_: self._show_devices())
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         # Without a console, an unexpected error would go unnoticed.
         root.report_callback_exception = lambda _type, error, _trace: self._show_error(error)
@@ -164,179 +185,237 @@ class App:
     # Layout
 
     def _build(self) -> None:
-        """Build everything in the current language."""
+        """Build everything in the current language and theme."""
         t, root = self.t, self.root
         root.title("SaveSync")
         root.minsize(940, 640)
-        self.body = body = ttk.Frame(root, padding=(18, 14, 18, 12))
+        self.body = body = ttk.Frame(root, padding=(22, 14, 22, 12))
         body.pack(fill="both", expand=True)
+        self.ticks: dict[bool, tk.PhotoImage] = {}
+        self.busy_buttons: list[ttk.Widget] = []  # disabled only while working
 
         header = ttk.Frame(body)
         header.pack(fill="x", pady=(0, 12))
-        ttk.Label(header, text="SaveSync", style="Title.TLabel").pack(side="left")
-        ttk.Label(header, text=t("subtitle"), style="Muted.TLabel").pack(
-            side="left", padx=(12, 0), pady=(8, 0)
+        ttk.Label(header, text="SaveSync", style="Title.TLabel").pack(
+            side="left", padx=(0, 26)
         )
-        self.language_buttons = []
-        for code, name in reversed(LANGUAGES.items()):
-            on = code == self.language
-            button = ttk.Button(
-                header, text=name, command=lambda c=code: self.set_language(c),
-                style="LanguageOn.TButton" if on else "Language.TButton",
-            )
-            button.pack(side="right", padx=(4, 0))
-            self.language_buttons.append(button)
+        for name in PAGES:
+            ttk.Radiobutton(
+                header, text=t(f"page_{name}"), value=name, variable=self.page,
+                command=self.show_page, style="Nav.TRadiobutton",
+            ).pack(side="left", padx=(0, 22), pady=(4, 0))
+        self._build_devices(body)
 
-        paths = ttk.Frame(body, style="Card.TFrame", padding=14)
-        paths.pack(fill="x", pady=(0, 12))
-        paths.columnconfigure(1, weight=1)
-        self.browse_buttons = []
-        for row, (label, var, found) in enumerate(
-            ((t("psp"), self.psp_path, self.suggestions[0]),
-             (t("pc"), self.pc_path, self.suggestions[1]))
-        ):
-            ttk.Label(paths, text=label, style="Card.TLabel").grid(
-                row=row, column=0, sticky="w", padx=(0, 12)
-            )
-            box = ttk.Combobox(paths, textvariable=var, values=found)
-            box.grid(row=row, column=1, sticky="ew", pady=3)
-            if var is self.psp_path:
-                self.psp_box = box
-            button = ttk.Button(
-                paths, text=t("browse"), command=lambda v=var: self._browse(v)
-            )
-            button.grid(row=row, column=2, padx=(8, 0), pady=3)
-            self.browse_buttons.append(button)
-        self.compare_button = ttk.Button(
-            paths, text=t("compare"), command=self.compare, style="Accent.TButton"
-        )
-        self.compare_button.grid(
-            row=0, column=3, rowspan=2, sticky="ns", padx=(8, 0), pady=3
-        )
-
-        # Packed before the tabs so that a small window never hides it.
+        # Packed before the pages so that a small window never hides it.
         bottom = ttk.Frame(body)
-        bottom.pack(side="bottom", fill="x", pady=(10, 0))
+        bottom.pack(side="bottom", fill="x", pady=(8, 0))
         self.progress = ttk.Progressbar(bottom, mode="indeterminate", length=140)
         ttk.Label(bottom, textvariable=self.status, style="Muted.TLabel").pack(side="left")
 
-        tabs = ttk.Notebook(body)
-        tabs.pack(fill="both", expand=True)
-        self.tabs = tabs
-        self._build_saves(tabs)
-        self._build_backups(tabs)
+        self.pages = {name: ttk.Frame(body) for name in PAGES}
+        self._build_saves(self.pages["saves"])
+        self._build_backups(self.pages["backups"])
+        self._build_settings(self.pages["settings"])
+        self.show_page()
         self._fill()
         self._refresh_backups()
         self._show_counts()
+        self._show_devices()
         self._update_buttons()
 
-    def set_language(self, language: str) -> None:
-        """Rebuild the window. The comparison and the choices are kept."""
-        if self.busy or language == self.language:
-            return
-        self.language, self.t = language, Texts(language)
-        tab = self.tabs.index("current")
+    def _build_devices(self, body) -> None:
+        """Both folders and the button that compares them."""
+        row = ttk.Frame(body)
+        row.pack(fill="x", pady=(0, 12))
+        self.dots = {name: theme.dot(self.root, name) for name in ("green", "muted")}
+        self.devices = {}
+        for column, side in ((0, "psp"), (2, "pc")):
+            row.columnconfigure(column, weight=1, uniform="side")
+            button = ttk.Button(
+                row, style="Device.TButton", compound="left", width=1,
+                command=lambda: self.show_page("settings"),
+            )
+            button.grid(row=0, column=column, sticky="nsew")
+            self.devices[side] = button
+        ttk.Label(row, text="⇄", style="Heading.TLabel").grid(row=0, column=1, padx=12)
+        self.compare_button = ttk.Button(
+            row, text=self.t("compare"), command=self.compare, style="Accent.TButton"
+        )
+        self.compare_button.grid(row=0, column=3, sticky="ns", padx=(16, 0))
+        self.busy_buttons.append(self.compare_button)
+
+    def _show_devices(self) -> None:
+        """Show where the saves are and, after comparing, how many there are."""
+        for side, var in (("psp", self.psp_path), ("pc", self.pc_path)):
+            path = var.get().strip()
+            there = bool(path) and os.path.isdir(path)
+            if self.session:
+                state = self.t("saves_n", n=sum(
+                    getattr(d, side) is not None for d in self.session.decisions
+                ))
+            else:
+                state = self.t("connected" if there else "not_found" if path else "no_folder")
+            if path:
+                state += f"  ·  {clean(short_path(path))}"
+            self.devices[side].configure(
+                text=f"  {self.t(side)}\n  {state}", image=self.dots["green" if there else "muted"]
+            )
+
+    def show_page(self, name: str | None = None) -> None:
+        if name:
+            self.page.set(name)
+        for frame in self.pages.values():
+            frame.pack_forget()
+        self.pages[self.page.get()].pack(fill="both", expand=True)
+
+    def _rebuild(self) -> None:
+        """Build the window again. The comparison and the choices are kept."""
+        current, opened = self.view.current, self.view.opened
         self.body.destroy()
         self._build()
-        self.tabs.select(tab)
-        remember_language(language)
+        if current is not None and current in {r.key for r in self.view.rows}:
+            self.view.current, self.view.opened = current, opened
 
-    def _tree(self, parent, style: str, columns: dict[str, tuple[str, int]], show: str):
-        frame = ttk.Frame(parent, style="Card.TFrame")
+    def set_language(self, language: str) -> None:
+        self.language_choice.set(language)
+        if language == self.language:
+            return
+        self.language, self.t = language, Texts(language)
+        self._rebuild()
+        remember("language", language)
+
+    def set_theme(self, name: str) -> None:
+        self.theme.set(name)
+        theme.apply(self.root, name)
+        theme.title_bar(self.root)
+        self._rebuild()
+        remember("theme", name)
+
+    def set_view(self, mode: str) -> None:
+        """Show the saves as a list or as cards."""
+        self.view_mode.set(mode)
+        self.view.set_mode(mode)
+        remember("view", mode)
+
+    def _tree(self, parent, columns: dict[str, tuple[str, int]]) -> "ttk.Treeview":
+        frame = ttk.Frame(parent)
         frame.pack(fill="both", expand=True)
         names = [c for c in columns if c != "#0"]
-        tree = ttk.Treeview(
-            frame, columns=names, show=show, style=style, selectmode="browse"
-        )
+        tree = ttk.Treeview(frame, columns=names, show="tree headings", selectmode="extended")
         for name, (text, width) in columns.items():
             tree.heading(name, text=text, anchor="w")
             tree.column(name, width=width, minwidth=60, stretch=True)
         bar = ttk.Scrollbar(frame, command=tree.yview)
         tree.configure(yscrollcommand=bar.set)
-        bar.pack(side="right", fill="y")
+        bar.pack(side="right", fill="y", padx=(8, 0))
         tree.pack(side="left", fill="both", expand=True)
         return tree
 
-    def _build_saves(self, tabs) -> None:
+    def _build_saves(self, page) -> None:
         t = self.t
-        page = ttk.Frame(tabs, padding=12, style="Card.TFrame")
-        tabs.add(page, text=t("tab_saves"))
-
-        actions = ttk.Frame(page, style="Card.TFrame")
+        actions = ttk.Frame(page)
         actions.pack(side="bottom", fill="x", pady=(10, 0))
-        ttk.Label(actions, text=t("for_undecided"), style="Card.TLabel").pack(side="left")
-        self.all_buttons = []
-        for text, choice in (("all_psp", Choice.USE_PSP), ("all_pc", Choice.USE_PC)):
-            button = ttk.Button(
-                actions, text=t(text), command=lambda c=choice: self.choose_all(c)
-            )
-            button.pack(side="left", padx=(8, 0))
-            self.all_buttons.append(button)
         self.sync_button = ttk.Button(
-            actions, text=t("sync"), command=self.sync, state="disabled",
-            style="Accent.TButton",
+            actions, text=t("sync"), command=self.sync, style="Accent.TButton"
         )
         self.sync_button.pack(side="right")
         self.backup_ticked_button = ttk.Button(
             actions, text=t("backup_ticked"), command=self.backup_ticked
         )
-        self.backup_ticked_button.pack(side="right", padx=8)
-        panels = ttk.Frame(page, style="Card.TFrame")
-        panels.pack(side="bottom", fill="x", pady=(6, 0))
-        for column, side in enumerate(("psp", "pc")):
-            panels.columnconfigure(column, weight=1, uniform="side")
-            box = ttk.Frame(panels, style="Panel.TFrame", padding=(12, 8))
-            box.grid(row=0, column=column, sticky="nsew", padx=(0, 8) if column == 0 else 0)
-            ttk.Label(box, text=t(side), style="PanelTitle.TLabel").pack(anchor="w")
-            ttk.Label(box, textvariable=self.panels[side], style="Panel.TLabel").pack(anchor="w")
-        ttk.Label(page, textvariable=self.details, style="CardMuted.TLabel").pack(
-            side="bottom", fill="x", pady=(8, 0)
-        )
-        top = ttk.Frame(page, style="Card.TFrame")
-        top.pack(fill="x", pady=(0, 6))
-        ttk.Checkbutton(
-            top, text=t("show_all"), variable=self.show_all, command=self._fill
-        ).pack(side="left")
+        self.backup_ticked_button.pack(side="right", padx=8, fill="y")
         self.untick_button = ttk.Button(
-            top, text=t("untick_all"), command=self.untick_all
+            actions, text=t("untick_all"), command=self.untick_all
         )
-        self.untick_button.pack(side="left", padx=(24, 0))
+        self.untick_button.pack(side="right", fill="y")
+        # Shown only while a listed save needs a choice.
+        self.undecided_row = ttk.Frame(actions)
+        ttk.Label(self.undecided_row, text=t("for_undecided"), style="Muted.TLabel").pack(
+            side="left"
+        )
+        self.all_buttons = []
+        for text, choice in (("all_psp", Choice.USE_PSP), ("all_pc", Choice.USE_PC)):
+            button = ttk.Button(
+                self.undecided_row, text=t(text), command=lambda c=choice: self.choose_all(c)
+            )
+            button.pack(side="left", padx=(8, 0))
+            self.all_buttons.append(button)
+        self.busy_buttons += self.all_buttons
+
+        top = ttk.Frame(page)
+        top.pack(fill="x", pady=(0, 10))
+        self.filter_buttons = {}
+        for name in FILTERS:
+            chip = ttk.Radiobutton(
+                top, value=name, variable=self.filter, command=self._fill,
+                style="Chip.TRadiobutton",
+            )
+            chip.pack(side="left", padx=(0, 8))
+            self.filter_buttons[name] = chip
         self._search_box(top)
-        self.tree = self._tree(
-            page, "Saves.Treeview",
-            {"#0": (t("game"), 320), "folder": (t("folder"), 140),
-             "status": (t("status"), 270), "todo": (t("todo"), 210)},
-            "tree headings",
+        self.view = SavesView(
+            page, self.view_mode.get(), lambda key: self.images.get(key),
+            self._details, self.toggle, self.pick,
         )
-        self.tree.tag_configure("ask", background=theme.ASK_BG, foreground=theme.AMBER)
-        self.tree.tag_configure("to_pc", foreground=theme.GREEN)
-        self.tree.tag_configure("to_psp", foreground=theme.BLUE)
-        self.tree.tag_configure("skipped", foreground=theme.RED)
-        self.tree.tag_configure("dim", foreground=theme.MUTED)
-        self.tree.bind("<<TreeviewSelect>>", self._on_select)
-        self.tree.bind("<Button-1>", self._on_press)
-        self.tree.bind("<ButtonRelease-1>", self._on_release)
-        self.tree.bind("<Motion>", self._on_motion)
-        self.tree.bind("<space>", lambda _e: self._on_key(self.toggle))
-        self.tree.bind("<Return>", lambda _e: self._on_key(self._open_menu))
-        self.menu = tk.Menu(
-            page, tearoff=False, background=theme.RAISED, foreground=theme.TEXT,
-            activebackground=theme.ACCENT, activeforeground="#ffffff", borderwidth=1,
-            activeborderwidth=4, relief="flat",
+        self.view.pack(fill="both", expand=True)
+        self.empty = ttk.Label(self.view, style="Empty.TLabel", justify="center")
+
+    def _build_settings(self, page) -> None:
+        t = self.t
+
+        def section(title: str) -> "ttk.Frame":
+            ttk.Label(page, text=t(title), style="Heading.TLabel").pack(
+                anchor="w", pady=(10, 6)
+            )
+            frame = ttk.Frame(page)
+            frame.pack(fill="x")
+            return frame
+
+        def chips(title: str, var, options: dict[str, str], act, images=None) -> None:
+            frame = section(title)
+            for value, text in options.items():
+                chip = ttk.Radiobutton(
+                    frame, text=text, value=value, variable=var, style="Chip.TRadiobutton",
+                    command=lambda v=value: act(v),
+                )
+                if images:
+                    chip.configure(text=f" {text}", image=images[value], compound="left")
+                chip.pack(side="left", padx=(0, 8))
+                self.busy_buttons.append(chip)
+
+        chips("view", self.view_mode, {m: t(f"view_{m}") for m in MODES}, self.set_view)
+        self.swatches = {name: theme.swatch(self.root, name) for name in theme.THEMES}
+        chips("theme", self.theme, {n: t(f"theme_{n}") for n in theme.THEMES},
+              self.set_theme, self.swatches)
+        chips("language", self.language_choice, LANGUAGES, self.set_language)
+
+        paths = section("folders")
+        paths.columnconfigure(1, weight=1)
+        for row, (side, var, found) in enumerate(
+            (("psp", self.psp_path, self.suggestions[0]),
+             ("pc", self.pc_path, self.suggestions[1]))
+        ):
+            ttk.Label(paths, text=t(side)).grid(row=row, column=0, sticky="w", padx=(0, 12))
+            box = ttk.Combobox(paths, textvariable=var, values=found)
+            box.grid(row=row, column=1, sticky="ew", pady=3)
+            if side == "psp":
+                self.psp_box = box
+            button = ttk.Button(paths, text=t("browse"), command=lambda v=var: self._browse(v))
+            button.grid(row=row, column=2, padx=(8, 0), pady=3)
+            self.busy_buttons.append(button)
+        ttk.Label(page, text=t("folders_note"), style="Muted.TLabel").pack(
+            anchor="w", pady=(4, 0)
         )
-        self.empty = ttk.Label(self.tree, style="Empty.TLabel", justify="center")
+        ttk.Label(section("keys"), text=t("keys_note"), style="Muted.TLabel").pack(anchor="w")
 
     def _search_box(self, parent) -> None:
         ttk.Entry(parent, textvariable=self.search, width=24).pack(side="right")
-        ttk.Label(parent, text=self.t("search"), style="CardMuted.TLabel").pack(
+        ttk.Label(parent, text=self.t("search"), style="Muted.TLabel").pack(
             side="right", padx=(0, 8)
         )
 
-    def _build_backups(self, tabs) -> None:
+    def _build_backups(self, page) -> None:
         t = self.t
-        page = ttk.Frame(tabs, padding=12, style="Card.TFrame")
-        tabs.add(page, text=t("tab_backups"))
-        actions = ttk.Frame(page, style="Card.TFrame")
+        actions = ttk.Frame(page)
         actions.pack(side="bottom", fill="x", pady=(10, 0))
         self.restore_buttons = []
         for side in ("PC", "PSP"):
@@ -350,43 +429,40 @@ class App:
             actions, text=t("delete"), command=self.delete_selected, state="disabled"
         )
         self.delete_button.pack(side="right", padx=(8, 0))
-        self.backup_buttons = []
         for side in ("PSP", "PC"):
             button = ttk.Button(
                 actions, text=t(f"backup_{side.lower()}"),
                 command=lambda s=side: self.backup(s),
             )
             button.pack(side="left", padx=(0, 8))
-            self.backup_buttons.append(button)
+            self.busy_buttons.append(button)
 
-        top = ttk.Frame(page, style="Card.TFrame")
+        top = ttk.Frame(page)
         top.pack(fill="x", pady=(0, 6))
         self._search_box(top)
-        ttk.Label(top, textvariable=self.backup_summary, style="CardMuted.TLabel").pack(
+        ttk.Label(top, textvariable=self.backup_summary, style="Muted.TLabel").pack(
             side="left"
         )
-        tools = ttk.Frame(page, style="Card.TFrame")
+        tools = ttk.Frame(page)
         tools.pack(side="bottom", fill="x", pady=(10, 0))
-        ttk.Label(tools, text=t("keep_before"), style="Card.TLabel").pack(side="left")
+        ttk.Label(tools, text=t("keep_before")).pack(side="left")
         ttk.Combobox(
             tools, textvariable=self.keep, values=KEEP_CHOICES, width=4, state="readonly"
         ).pack(side="left", padx=8)
-        ttk.Label(tools, text=t("keep_after"), style="Card.TLabel").pack(side="left")
+        ttk.Label(tools, text=t("keep_after")).pack(side="left")
         for text, command in (("clean_up", self.clean_up), ("verify", self.verify)):
             button = ttk.Button(tools, text=t(text), command=command)
             button.pack(side="left" if text == "clean_up" else "right", padx=(12, 0))
-            self.backup_buttons.append(button)
+            self.busy_buttons.append(button)
         self.backup_tree = self._tree(
-            page, "Backups.Treeview",
+            page,
             {"#0": ("", 44), "date": (t("date"), 150), "game": (t("game"), 310),
              "folder": (t("folder"), 160), "side": (t("side"), 70),
              "size": (t("size"), 80)},
-            "tree headings",
         )
-        self.backup_tree.configure(selectmode="extended")
-        width = theme.tick_width(self.root) + 12
+        width = round(44 * theme.scale(self.root))
         self.backup_tree.column("#0", width=width, minwidth=width, stretch=False)
-        self.backup_tree.tag_configure("damaged", foreground=theme.RED)
+        self.backup_tree.tag_configure("damaged", foreground=theme.color("red"))
         self.backup_tree.bind("<<TreeviewSelect>>", self._on_backup_select)
         self.backup_tree.bind("<Button-1>", self._on_backup_press)
 
@@ -549,15 +625,13 @@ class App:
         self.session = None
         self.shown, self.choices, self.marked = {}, {}, set()
         self._fill()
+        self._show_devices()
 
     def _update_buttons(self) -> None:
         def state(enabled) -> str:
             return "normal" if enabled and not self.busy else "disabled"
 
-        self.compare_button.configure(state=state(True))
-        for button in (
-            *self.language_buttons, *self.browse_buttons, *self.backup_buttons
-        ):
+        for button in self.busy_buttons:
             button.configure(state=state(True))
         ticked = sum(
             is_ticked(c) and c is not Choice.RECORD for c in self.choices.values()
@@ -566,11 +640,10 @@ class App:
             state=state(any(map(is_ticked, self.choices.values()))),
             text=self.t("sync_n", n=ticked) if ticked else self.t("sync"),
         )
-        undecided = any(
-            self.shown[key].action in NEEDS_USER for key in self.tree.get_children()
-        )
-        for button in self.all_buttons:
-            button.configure(state=state(undecided))
+        if any(self.shown[row.key].action in NEEDS_USER for row in self.view.rows):
+            self.undecided_row.pack(side="left")
+        else:
+            self.undecided_row.pack_forget()
         marked = len(self._ticked_keys())
         self.untick_button.configure(state=state(marked))
         self.backup_ticked_button.configure(
@@ -581,7 +654,6 @@ class App:
         for button in self.restore_buttons:
             button.configure(state=state(len(selected) == 1))
         self.delete_button.configure(state=state(selected))
-        self._on_select()
 
     def _on_close(self) -> None:
         if self.is_writing:
@@ -624,19 +696,24 @@ class App:
         self.session = session
         self._remember_pc(str(session.pc_root))
         self.shown = {d.key: d for d in session.decisions}
+        self.page.set("saves")
+        self.show_page()
         self.marked = set()
         self.choices = {d.key: default_choice(d, None) for d in session.decisions}
-        self.images, self.ticks = {}, {}
+        self.images = {}
+        self.view.forget_icons()
         for key, data in icons.items():
             if data:
                 try:
                     image = tk.PhotoImage(master=self.root, data=data)
-                    factor = -(-image.width() // ICON_WIDTH)
-                    self.images[key] = image.subsample(max(1, factor))
+                    width, height = ICON_SIZE
+                    factor = max(-(-image.width() // width), -(-image.height() // height))
+                    self.images[key] = image.subsample(factor) if factor > 1 else image
                 except tk.TclError:
                     continue  # a damaged picture is not worth a message
         self._fill()
         self._show_counts()
+        self._show_devices()
         if warnings:
             text = "\n".join(self.t.core(clean(w)) for w in warnings)
             self._tell(dialogs.showwarning, self.t("warning"), text)
@@ -661,33 +738,66 @@ class App:
             skipped=actions.count(Action.SKIP),
         ))
 
-    def _status_text(self, d: Decision) -> str:
-        text = self.t(d.action)
-        if d.reason and d.action is not Action.RECORD:
-            text += f" ({self.t.core(clean(d.reason))})"
-        return text
-
-    def _todo_text(self, key: str) -> str:
-        d = self.shown[key]
+    def _outcome(self, key: str) -> tuple[str, str]:
+        """What will happen to a save, and the colour that shows it."""
+        d, choice = self.shown[key], self.choices[key]
         if not allowed_choices(d):
             if key in self.marked:
-                return self.t("only_backup")
-            same = d.action in (Action.NONE, Action.RECORD)
-            return self.t("nothing_to_do") if same else ""
-        choice = self.choices[key]
-        return (self.t(choice) if choice else self.t("undecided")) + "  ▾"
+                return self.t("only_backup"), "text"
+            return self.t(d.action), "red" if d.action is Action.SKIP else "muted"
+        if choice is Choice.USE_PSP:
+            return self.t(Action.PSP_TO_PC), "green"
+        if choice is Choice.USE_PC:
+            return self.t(Action.PC_TO_PSP), "blue"
+        if choice is Choice.DELETE:
+            return self.t("will_delete"), "red"
+        if d.action in NEEDS_USER and choice is None:
+            return self.t(d.action), "amber"
+        return self.t("left_alone"), "muted"
 
-    def _tick(self, ticked: bool | None, key: str | None = None, width: int = 0):
-        """The picture at the start of a row. Kept, because Tk does not hold it."""
-        icon = self.images.get(key)
-        cached = (key if icon else None, ticked, width)
-        if cached not in self.ticks:
-            self.ticks[cached] = theme.tick_image(self.root, ticked, icon, width)
-        return self.ticks[cached]
+    def _row(self, d: Decision) -> Row:
+        save = d.pc or d.psp
+        name = clean(d.name)
+        reason = "" if d.action in EQUAL else self.t.core(clean(d.reason))
+        status, color = self._outcome(d.key)
+        return Row(
+            d.key, clean((save and save.title) or name),
+            f"{name}  ·  {reason}" if reason else name, status, color,
+            self._is_ticked(d.key) if self._can_tick(d.key) else None,
+        )
 
-    def _save_tick(self, key: str):
-        ticked = self._is_ticked(key) if self._can_tick(key) else None
-        return self._tick(ticked, key, ICON_WIDTH)
+    def _side_choice(self, d: Decision, side: str) -> Choice | None:
+        """What using this side means. Using an absent side deletes the other copy."""
+        if getattr(d, side) is None:
+            choice = Choice.DELETE
+        else:
+            choice = Choice.USE_PSP if side == "psp" else Choice.USE_PC
+        return choice if choice in allowed_choices(d) else None
+
+    def _details(self, key: str) -> tuple[str, list[Side]]:
+        d = self.shown[key]
+        note = self.t("click_side" if allowed_choices(d) else "backup_hint")
+        sides = []
+        for side in SIDES:
+            choice = self._side_choice(d, side)
+            sides.append(Side(
+                self.t(side), self._describe(getattr(d, side)),
+                self.t(choice) if choice else "",
+                choice is not None and self.choices[key] is choice,
+            ))
+        return note, sides
+
+    def _describe(self, save: Save | None) -> list[str]:
+        if save is None:
+            return [self.t("absent")]
+        size = (save.size + 1023) // 1024
+        return [*describe_save(save, width=56),
+                self.t("clock", size=size, date=newest_date(save))]
+
+    def _tick(self, ticked: bool) -> "tk.PhotoImage":
+        if ticked not in self.ticks:  # kept, because Tk does not hold it
+            self.ticks[ticked] = theme.tick_image(self.root, ticked)
+        return self.ticks[ticked]
 
     def _can_tick(self, key: str) -> bool:
         """Every row but the leftovers of a save that is gone from both sides."""
@@ -702,11 +812,6 @@ class App:
     def _ticked_keys(self) -> list[str]:
         return [key for key in self.shown if self._is_ticked(key)]
 
-    def _show_row(self, key: str) -> None:
-        if self.tree.exists(key):
-            self.tree.set(key, "todo", self._todo_text(key))
-            self.tree.item(key, image=self._save_tick(key))
-
     def _on_search(self) -> None:
         self._fill()
         self._fill_backups()
@@ -717,97 +822,27 @@ class App:
         return all(word in text for word in wanted)
 
     def _matches(self, d: Decision) -> bool:
-        return self._found(d.name, *(s.title for s in (d.psp, d.pc) if s))
+        """Whether the list shows this save now."""
+        return FILTERS[self.filter.get()](d) and self._found(
+            d.name, *(s.title for s in (d.psp, d.pc) if s)
+        )
 
     def _fill(self) -> None:
-        self.tree.delete(*self.tree.get_children())
-        # Saves that need a choice come first.
-        ordered = sorted(
-            self.shown.values(), key=lambda d: (d.action not in NEEDS_USER, d.key)
-        )
-        for d in ordered:
-            if d.action in HIDDEN and not self.show_all.get():
-                continue
-            if not self._matches(d):
-                continue
-            save = d.pc or d.psp
-            self.tree.insert(
-                "", "end", iid=d.key, text="  " + clean((save and save.title) or d.name),
-                values=(clean(d.name), self._status_text(d), self._todo_text(d.key)),
-                tags=(TAGS[d.action],), image=self._save_tick(d.key),
-            )
-        if self.tree.get_children():
+        """Show the saves that match the filter, those that need a choice first."""
+        decisions = [
+            d for d in self.shown.values()
+            if d.psp or d.pc or d.action is Action.SKIP  # else gone from both sides
+        ]
+        for name, chip in self.filter_buttons.items():
+            chip.configure(text=self.t(f"show_{name}", n=sum(map(FILTERS[name], decisions))))
+        decisions = sorted(filter(self._matches, decisions), key=lambda d: (order(d), d.key))
+        self.view.show([self._row(d) for d in decisions])
+        if decisions:
             self.empty.place_forget()
         else:
-            searching = self.session and self.search.get().strip()
-            self.empty.configure(text=self.t(
-                "no_match" if searching else "all_synced" if self.session else "empty"
-            ))
+            self.empty.configure(text=self.t("no_match" if self.session else "empty"))
             self.empty.place(relx=0.5, rely=0.5, anchor="center")
         self._update_buttons()
-
-    def _on_select(self, _event=None) -> None:
-        selected = self.tree.selection()
-        # The column may be too narrow for the whole status.
-        only = self.shown[selected[0]] if len(selected) == 1 else None
-        some = any(map(allowed_choices, self.shown.values()))
-        hint = self.t("hint" if some else "hint_none") if self.tree.get_children() else ""
-        if only:
-            text = f"{clean(only.name)}: {self._status_text(only)}"
-            self.details.set(text if some else f"{text}. {hint}")
-        else:
-            self.details.set(hint)
-        for side in self.panels:
-            self.panels[side].set(self._panel_text(getattr(only, side)) if only else
-                                  "\n" * (PANEL_LINES - 1))
-
-    def _panel_text(self, save: Save | None) -> str:
-        """Always PANEL_LINES lines, so that the list does not jump."""
-        if save is None:
-            lines = [self.t("absent")]
-        else:
-            lines = describe_save(save, width=48)
-            lines.append(self.t(
-                "clock", size=(save.size + 1023) // 1024, date=newest_date(save)
-            ))
-        return "\n".join(lines + [""] * (PANEL_LINES - len(lines)))
-
-    def _part_at(self, event) -> tuple[str, str]:
-        """The save under the pointer and what a click there does."""
-        key = self.tree.identify_row(event.y)
-        if (
-            not key
-            or self.tree.identify_region(event.x, event.y) not in ("tree", "cell")
-        ):
-            return "", ""
-        column = self.tree.identify_column(event.x)
-        if column == "#0":
-            if event.x < theme.tick_width(self.root) + 6 and self._can_tick(key):
-                return key, "tick"
-        elif self.tree.column(column, "id") == "todo" and allowed_choices(self.shown[key]):
-            return key, "menu"
-        return "", ""
-
-    def _on_press(self, event) -> None:
-        self.pressed = self._part_at(event)
-
-    def _on_release(self, event) -> None:
-        # Both ends must match: a drag, such as resizing a column, is no click.
-        part, self.pressed = self.pressed, ("", "")
-        if not part[0] or part != self._part_at(event):
-            return
-        if part[1] == "tick":
-            self.toggle(part[0])
-        else:
-            self._open_menu(part[0])
-
-    def _on_motion(self, event) -> None:
-        self.tree.configure(cursor="hand2" if self._part_at(event)[0] else "")
-
-    def _on_key(self, act: Callable[[str], None]) -> str:
-        for key in self.tree.selection():
-            act(key)
-        return "break"
 
     def toggle(self, key: str) -> None:
         """Tick or untick one save. Ticking a conflict asks which side to use."""
@@ -816,39 +851,29 @@ class App:
             return
         if not allowed_choices(d):
             self.marked ^= {key}
-            self._show_row(key)
-            self._update_buttons()
+            self._fill()
         elif is_ticked(self.choices[key]):
             self.set_choice([key], None if d.action in NEEDS_USER else Choice.SKIP)
         elif d.action in NEEDS_USER:
-            self._open_menu(key)
+            self.view.open(key)
+            self._set_status(self.t("pick_side", name=self._row(d).title))
         else:
             self.set_choice([key], allowed_choices(d)[0])
 
-    def _open_menu(self, key: str) -> None:
-        options = allowed_choices(self.shown[key])
-        if self.busy or not options:
+    def pick(self, key: str, side: int) -> None:
+        """Use the left (0) or right (1) side; a second time takes it back."""
+        choice = self._side_choice(self.shown[key], SIDES[side])
+        if choice is None:
             return
-        self.menu.delete(0, "end")
-        for choice in options:
-            self.menu.add_command(
-                label=self.t(choice), command=lambda c=choice: self.set_choice([key], c)
-            )
-        self.tree.see(key)
-        x, y, _width, height = self.tree.bbox(key, "todo") or (0, 0, 0, 0)
-        try:
-            self.menu.tk_popup(
-                self.tree.winfo_rootx() + x, self.tree.winfo_rooty() + y + height
-            )
-        finally:
-            self.menu.grab_release()
+        if self.choices[key] is choice:
+            self.toggle(key)
+        else:
+            self.set_choice([key], choice)
 
     def choose_all(self, choice: Choice) -> None:
         """Settle every listed save that needs a choice. Never deletes."""
-        self.set_choice(
-            [k for k in self.tree.get_children() if self.shown[k].action in NEEDS_USER],
-            choice,
-        )
+        keys = [row.key for row in self.view.rows]
+        self.set_choice([k for k in keys if self.shown[k].action in NEEDS_USER], choice)
 
     def untick_all(self) -> None:
         """Also unticks what the search hides, so that nothing stays unnoticed."""
@@ -861,8 +886,8 @@ class App:
         for key in keys:
             if choice is None or choice in allowed_choices(self.shown[key]):
                 self.choices[key] = choice
-                self._show_row(key)
-        self._update_buttons()
+        self._fill()
+        self._show_counts()
 
     # Sync
 
@@ -1169,6 +1194,10 @@ class App:
         self._tell(dialogs.showinfo, "SaveSync", text)
 
 
+def saved_theme() -> str:
+    return load_choice("theme", theme.THEMES) or theme.DEFAULT
+
+
 def ask_language(root: "tk.Tk", chosen: Callable[[str], None]) -> "ttk.Frame":
     """First page: both languages, so that nobody has to read the wrong one."""
     page = ttk.Frame(root)
@@ -1198,7 +1227,7 @@ def ask_language(root: "tk.Tk", chosen: Callable[[str], None]) -> "ttk.Frame":
 
 def start(root: "tk.Tk", opened: Callable[[App], None] = lambda app: None) -> None:
     """Open the window, asking for the language the first time."""
-    theme.apply(root)
+    theme.apply(root, saved_theme())
     theme.decorate(root)
     root.title("SaveSync")
 
@@ -1206,7 +1235,7 @@ def start(root: "tk.Tk", opened: Callable[[App], None] = lambda app: None) -> No
         opened(App(root, language))
 
     def chosen(language: str) -> None:
-        remember_language(language)
+        remember("language", language)
         open_app(language)
 
     language = load_language()
