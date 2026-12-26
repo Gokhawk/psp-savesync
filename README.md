@@ -57,6 +57,8 @@ python -m savesync gui
 
 Choose both folders and press **Compare**, which writes nothing. Pick a side for each conflict, then press **Sync…** and confirm the summary. Saves without a choice are left as they are. For the selected save, both sides are shown next to each other with what the game wrote about them, such as chapter or play time. The **Backups** tab backs up a whole side and restores older versions. A card that you plug in later is found by itself, but nothing is compared or written until you press a button. The window asks for English or Turkish the first time; you can switch at the top later.
 
+On Linux, `python -m savesync shortcut` adds SaveSync to the application menu and `shortcut --remove` removes it. Run it again if you move this folder.
+
 ### Command line
 
 The examples use `CARD` for the root of the memory card and `PPSSPP` for the PPSSPP folder that contains `PSP/SAVEDATA`. On Linux the latter is usually `~/.config/ppsspp`. On Windows it is `Documents\PPSSPP`, or the program folder of a portable PPSSPP. If you leave a path out, SaveSync suggests the ones it finds but does not use them by itself.
@@ -91,7 +93,14 @@ savesync restore BACKUP_ID --psp CARD --apply
 
 Use `--pc PPSSPP` instead of `--psp CARD` for the PC side. `restore` backs up the current save first. The next sync sees a restored save as a change on that side.
 
-Backups and the sync history stay on the PC, in `~/.local/share/savesync` (Linux) or `%LOCALAPPDATA%\savesync` (Windows). Old backups are not deleted automatically.
+Backups and the sync history stay on the PC, in `~/.local/share/savesync` (Linux) or `%LOCALAPPDATA%\savesync` (Windows). Old backups are never deleted by themselves:
+
+```sh
+savesync verify                             # check that all backups are intact
+savesync prune --keep 5 --apply             # keep the newest 5 of each save
+```
+
+The **Backups** tab of the window can do the same.
 
 ### Exit codes
 

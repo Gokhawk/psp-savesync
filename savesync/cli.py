@@ -10,6 +10,7 @@ from . import __version__
 from .backup import (
     find_verified,
     list_backups,
+    outdated,
     verify_backup,
 )
 from .compare import NEEDS_USER, Action, Decision
@@ -22,11 +23,16 @@ from .session import (
     apply_all,
     backup_all,
     backup_candidates,
+    delete_backups,
     inspect,
     pending_warnings,
     restore_backup,
+    verify_all,
     writing,
 )
+from .shortcut import ShortcutError
+from .shortcut import install as install_shortcut
+from .shortcut import remove as remove_shortcut
 from .state import data_dir
 from .sync import Choice, default_choice, newest_date
 from .text import clean, describe_save
@@ -183,6 +189,44 @@ def cmd_backups(args: argparse.Namespace) -> int:
     return EXIT_SKIPPED if bad else EXIT_OK
 
 
+def cmd_verify(args: argparse.Namespace) -> int:
+    backups, bad = list_backups()
+    damaged = len(bad)
+    for name in bad:
+        print(f"DAMAGED  {clean(name)}")
+    for backup, intact in verify_all(backups):
+        if not intact:
+            damaged += 1
+            print(f"DAMAGED  {clean(backup.id)}")
+    print(f"{len(backups) + len(bad)} backups checked, {damaged} damaged")
+    return EXIT_SKIPPED if damaged else EXIT_OK
+
+
+def cmd_prune(args: argparse.Namespace) -> int:
+    old = outdated(list_backups()[0], args.keep)
+    size = sum(b.size for b in old)
+    if not args.apply:
+        for b in old:
+            print(f"would delete  {clean(b.id)}")
+        print(f"{len(old)} backups, {(size + 1023) // 1024} KiB")
+        print("Dry run: nothing was deleted. Add --apply to delete.")
+        return EXIT_OK
+    failed = False
+    for backup, error in delete_backups(old):
+        failed |= error is not None
+        if error:
+            print(f"FAILED  {clean(backup.id)}  {clean(str(error))}")
+        else:
+            print(f"deleted  {clean(backup.id)}")
+    return EXIT_SKIPPED if failed else EXIT_OK
+
+
+def cmd_shortcut(args: argparse.Namespace) -> int:
+    path = remove_shortcut() if args.remove else install_shortcut()
+    print(f"{'removed' if args.remove else 'created'}  {clean(str(path))}")
+    return EXIT_OK
+
+
 def cmd_restore(args: argparse.Namespace) -> int:
     side = "PSP" if args.psp is not None else "PC"
     root = resolve_savedata(args.psp if side == "PSP" else args.pc)
@@ -307,6 +351,13 @@ def cmd_gui(args: argparse.Namespace) -> int:
     return gui_main()
 
 
+def _positive(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="savesync", description=package_doc)
     parser.add_argument("--version", action="version", version=__version__)
@@ -331,6 +382,15 @@ def build_parser() -> argparse.ArgumentParser:
     backups = commands.add_parser("backups", help="list backups")
     backups.add_argument("saves", nargs="*", metavar="SAVE")
     backups.set_defaults(func=cmd_backups)
+    verify = commands.add_parser("verify", help="check that all backups are intact")
+    verify.set_defaults(func=cmd_verify)
+    prune = commands.add_parser("prune", parents=[apply], help="delete old backups")
+    prune.add_argument("--keep", type=_positive, required=True, metavar="N",
+                       help="keep the newest N backups of each save")
+    prune.set_defaults(func=cmd_prune)
+    shortcut = commands.add_parser("shortcut", help="add SaveSync to the menu (Linux)")
+    shortcut.add_argument("--remove", action="store_true", help="remove it again")
+    shortcut.set_defaults(func=cmd_shortcut)
     restore = commands.add_parser("restore", parents=[apply], help="put a backup back")
     restore.add_argument("backup", metavar="BACKUP", help="id shown by: savesync backups")
     target = restore.add_mutually_exclusive_group(required=True)
@@ -359,7 +419,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except (PathError, SaveError, ScanError, WriteError) as e:
+    except (PathError, SaveError, ScanError, ShortcutError, WriteError) as e:
         print(f"error: {e}", file=sys.stderr)
     except OSError as e:
         print(f"error: {e.strerror or type(e).__name__}", file=sys.stderr)

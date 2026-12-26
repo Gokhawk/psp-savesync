@@ -100,6 +100,11 @@ def _load_journals() -> list[Journal]:
     return journals
 
 
+def backups_in_use() -> set[str]:
+    """Backups that recover() may still need, for any card or folder."""
+    return {j.backup_id for j in _load_journals() if j.backup_id}
+
+
 def pending(root: Path) -> list[Journal]:
     """Interrupted replacements in this SAVEDATA directory."""
     journals = _load_journals()

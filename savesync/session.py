@@ -5,10 +5,16 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .backup import Backup, clean_partial_backups, create_backup, verify_backup
+from .backup import (
+    Backup,
+    clean_partial_backups,
+    create_backup,
+    delete_backup,
+    verify_backup,
+)
 from .compare import Decision, compare
 from .fsops import WriteError, check_space, exclusive_lock, space_needed
-from .replace import pending, recover, replace_save
+from .replace import backups_in_use, pending, recover, replace_save
 from .scan import Save, SaveError, ScanResult, scan_savedata
 from .state import StateError, data_dir, load_history, set_aside, state_path
 from .sync import Choice, Result, apply_decision
@@ -124,6 +130,34 @@ def backup_all(
                 yield side, save, create_backup(save.path, side, save.title)
             except (OSError, SaveError, WriteError) as e:
                 yield side, save, e
+
+
+def verify_all(backups: Iterable[Backup]) -> Iterator[tuple[Backup, bool]]:
+    """Read every backup again; yield (backup, intact)."""
+    for backup in backups:
+        try:
+            verify_backup(backup)
+        except WriteError:
+            yield backup, False
+        else:
+            yield backup, True
+
+
+def delete_backups(
+    backups: Iterable[Backup],
+) -> Iterator[tuple[Backup, Exception | None]]:
+    with exclusive_lock(data_dir()):
+        clean_partial_backups()
+        in_use = backups_in_use()
+        for backup in backups:
+            try:
+                if backup.id in in_use:
+                    raise WriteError("needed to repair an interrupted write")
+                delete_backup(backup)
+            except (OSError, WriteError) as e:
+                yield backup, e
+            else:
+                yield backup, None
 
 
 def restore_backup(

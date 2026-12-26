@@ -13,7 +13,12 @@ from savesync import gui, gui_text
 from savesync.backup import list_backups
 from savesync.compare import Action
 from savesync.scan import scan_savedata
-from savesync.settings import load_language, save_language
+from savesync.settings import (
+    load_language,
+    load_pc_path,
+    save_language,
+    save_pc_path,
+)
 from savesync.state import data_dir
 from savesync.sync import Choice
 
@@ -80,6 +85,7 @@ class WindowTest(unittest.TestCase):
             mock.patch("savesync.gui.suggest_psp", return_value=[self.psp]),
             mock.patch("savesync.gui.suggest_pc", return_value=[self.pc]),
             mock.patch("savesync.gui.dialogs", self.box),
+            mock.patch("savesync.gui.native_command", return_value=None),
         ):
             patch.start()
             self.addCleanup(patch.stop)
@@ -236,6 +242,78 @@ class WindowTest(unittest.TestCase):
         self.assertIn("Level 9", self.app.panels["pc"].get())
         heights |= {v.get().count("\n") for v in self.app.panels.values()}
         self.assertEqual(heights, {gui.PANEL_LINES - 1})
+
+    def test_search(self):
+        make_save(self.psp, "ULUS00001", title="GÖREV İstanbul")
+        make_save(self.psp, "ULUS00002", title="Other")
+        self.compare()
+        for text, expected in (("gorev", 1), ("ISTANBUL görev", 1), ("ulus", 2), ("zzz", 0)):
+            self.app.search.set(text)
+            self.assertEqual(len(self.app.tree.get_children()), expected, text)
+        # The summary must mention what the search hides.
+        self.sync(confirm=False)
+        self.assertIn("görünmeyen", self.box.askokcancel.call_args[0][1])
+
+    def test_pc_path_is_remembered(self):
+        self.compare()
+        self.assertIsNone(load_pc_path())
+        other = self.tmp / "portable" / "PSP" / "SAVEDATA"
+        other.mkdir(parents=True)
+        save_language("en")
+        self.app.pc_path.set(str(self.tmp / "portable"))
+        self.compare()
+        self.assertEqual(load_pc_path(), str(other))
+        self.assertEqual(load_language(), "en")
+        self.app.close()
+        self.root = gui.tk.Tk()
+        self.root.withdraw()
+        self.app = gui.App(self.root, "tr")
+        self.assertEqual(self.app.pc_path.get(), str(other))
+        self.app.close()
+        save_pc_path(str(self.tmp / "gone"))
+        self.root = gui.tk.Tk()
+        self.root.withdraw()
+        self.app = gui.App(self.root, "tr")
+        self.assertEqual(self.app.pc_path.get(), str(self.pc))
+
+    def test_manage_backups(self):
+        folder = make_save(self.psp, "SAVE")
+        self.box.askokcancel.return_value = True
+        for content in (b"1", b"2", b"3"):
+            (folder / "DATA.BIN").write_bytes(content)
+            self.app.backup("PSP")
+            self.wait()
+        self.app.keep.set("2")
+        self.box.askokcancel.return_value = False
+        self.app.clean_up()
+        self.assertEqual(len(list_backups()[0]), 3)
+        self.box.askokcancel.return_value = True
+        self.app.clean_up()
+        self.wait()
+        first, second = list_backups()[0]
+        (first.folder / "DATA.BIN").write_bytes(b"x")
+        self.app.verify()
+        self.wait()
+        self.assertEqual(self.app.damaged, {first.id})
+        self.app.backup_tree.selection_set(first.id)
+        self.app.delete_selected()
+        self.wait()
+        self.assertEqual(list_backups()[0], [second])
+        self.assertEqual(self.app.damaged, set())
+
+    @unittest.skipIf(os.name == "nt", "Linux only")
+    def test_native_folder_window(self):
+        for script, expected in (
+            (f"echo '{self.tmp}'", str(self.tmp)), ("exit 1", "before"), ("exit 5", "tk"),
+        ):
+            self.app.pc_path.set("before")
+            with (
+                mock.patch("savesync.gui.native_command", return_value=["sh", "-c", script]),
+                mock.patch("savesync.gui.filedialog.askdirectory", return_value="tk"),
+            ):
+                self.app._browse(self.app.pc_path)
+                self.wait()
+            self.assertEqual(self.app.pc_path.get(), expected)
 
     def test_errors_are_shown(self):
         self.app.pc_path.set("")

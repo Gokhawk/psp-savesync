@@ -8,12 +8,15 @@ import contextlib
 import os
 import queue
 import struct
+import subprocess
 import sys
 import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from .backup import Backup, list_backups
+from .backup import Backup, list_backups, outdated
+from .chooser import ChooserFailed, native_command
+from .chooser import run as run_chooser
 from .compare import NEEDS_USER, Action, Decision
 from .gui_text import Texts, detect_language
 from .paths import PathError, check_distinct, resolve_savedata, suggest_pc, suggest_psp
@@ -25,13 +28,21 @@ from .session import (
     backup_all,
     backup_candidates,
     confirmed_work,
+    delete_backups,
     inspect,
     restore_backup,
+    verify_all,
     writing,
 )
-from .settings import LANGUAGES, load_language, save_language
+from .settings import (
+    LANGUAGES,
+    load_language,
+    load_pc_path,
+    save_language,
+    save_pc_path,
+)
 from .sync import Choice, default_choice, newest_date
-from .text import clean, describe_save
+from .text import clean, describe_save, search_key
 
 try:
     import tkinter as tk
@@ -46,6 +57,7 @@ MAX_ICON_SIDE = 512
 ICON_WIDTH = 72
 CARD_CHECK_SECONDS = 2
 PANEL_LINES = 4
+KEEP_CHOICES = (1, 2, 3, 5, 10, 20)
 HIDDEN = {Action.NONE, Action.RECORD, Action.IGNORE}
 TAGS = {
     Action.PSP_TO_PC: "to_pc",
@@ -118,11 +130,20 @@ class App:
         self.status = tk.StringVar(root)
         self.details = tk.StringVar(root)
         self.panels = {side: tk.StringVar(root) for side in ("psp", "pc")}
+        self.search = tk.StringVar(root)
+        self.search.trace_add("write", lambda *_: self._on_search())
+        self.backup_summary = tk.StringVar(root)
+        self.keep = tk.StringVar(root, value="5")
+        self.damaged: set[str] = set()
+        self.chooser: subprocess.Popen | None = None
         self.show_all = tk.BooleanVar(root, value=False)
         self.suggestions = [[str(p) for p in f()] for f in (suggest_psp, suggest_pc)]
         for var, found in zip((self.psp_path, self.pc_path), self.suggestions):
             if len(found) == 1:
                 var.set(found[0])
+        saved = load_pc_path()
+        if saved and os.path.isdir(saved):
+            self.pc_path.set(saved)
         self._build()
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         # Without a console, an unexpected error would go unnoticed.
@@ -138,7 +159,7 @@ class App:
         """Build everything in the current language."""
         t, root = self.t, self.root
         root.title("SaveSync")
-        root.minsize(860, 620)
+        root.minsize(940, 640)
         self.body = body = ttk.Frame(root, padding=(18, 14, 18, 12))
         body.pack(fill="both", expand=True)
 
@@ -161,6 +182,7 @@ class App:
         paths = ttk.Frame(body, style="Card.TFrame", padding=14)
         paths.pack(fill="x", pady=(0, 12))
         paths.columnconfigure(1, weight=1)
+        self.browse_buttons = []
         for row, (label, var, found) in enumerate(
             ((t("psp"), self.psp_path, self.suggestions[0]),
              (t("pc"), self.pc_path, self.suggestions[1]))
@@ -172,9 +194,11 @@ class App:
             box.grid(row=row, column=1, sticky="ew", pady=3)
             if var is self.psp_path:
                 self.psp_box = box
-            ttk.Button(
+            button = ttk.Button(
                 paths, text=t("browse"), command=lambda v=var: self._browse(v)
-            ).grid(row=row, column=2, padx=(8, 0), pady=3)
+            )
+            button.grid(row=row, column=2, padx=(8, 0), pady=3)
+            self.browse_buttons.append(button)
         self.compare_button = ttk.Button(
             paths, text=t("compare"), command=self.compare, style="Accent.TButton"
         )
@@ -250,9 +274,12 @@ class App:
         ttk.Label(page, textvariable=self.details, style="CardMuted.TLabel").pack(
             side="bottom", fill="x", pady=(8, 0)
         )
+        top = ttk.Frame(page, style="Card.TFrame")
+        top.pack(fill="x", pady=(0, 6))
         ttk.Checkbutton(
-            page, text=t("show_all"), variable=self.show_all, command=self._fill
-        ).pack(anchor="w", pady=(0, 6))
+            top, text=t("show_all"), variable=self.show_all, command=self._fill
+        ).pack(side="left")
+        self._search_box(top)
         self.tree = self._tree(
             page, "Saves.Treeview",
             {"#0": (t("game"), 300), "folder": (t("folder"), 150),
@@ -266,6 +293,12 @@ class App:
         self.tree.tag_configure("dim", foreground=theme.MUTED)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
         self.empty = ttk.Label(self.tree, style="Empty.TLabel", justify="center")
+
+    def _search_box(self, parent) -> None:
+        ttk.Entry(parent, textvariable=self.search, width=24).pack(side="right")
+        ttk.Label(parent, text=self.t("search"), style="CardMuted.TLabel").pack(
+            side="right", padx=(0, 8)
+        )
 
     def _build_backups(self, tabs) -> None:
         t = self.t
@@ -281,6 +314,10 @@ class App:
             )
             button.pack(side="right", padx=(8, 0))
             self.restore_buttons.append(button)
+        self.delete_button = ttk.Button(
+            actions, text=t("delete"), command=self.delete_selected, state="disabled"
+        )
+        self.delete_button.pack(side="right", padx=(8, 0))
         self.backup_buttons = []
         for side in ("PSP", "PC"):
             button = ttk.Button(
@@ -289,6 +326,24 @@ class App:
             )
             button.pack(side="left", padx=(0, 8))
             self.backup_buttons.append(button)
+
+        top = ttk.Frame(page, style="Card.TFrame")
+        top.pack(fill="x", pady=(0, 6))
+        self._search_box(top)
+        ttk.Label(top, textvariable=self.backup_summary, style="CardMuted.TLabel").pack(
+            side="left"
+        )
+        tools = ttk.Frame(page, style="Card.TFrame")
+        tools.pack(side="bottom", fill="x", pady=(10, 0))
+        ttk.Label(tools, text=t("keep_before"), style="Card.TLabel").pack(side="left")
+        ttk.Combobox(
+            tools, textvariable=self.keep, values=KEEP_CHOICES, width=4, state="readonly"
+        ).pack(side="left", padx=8)
+        ttk.Label(tools, text=t("keep_after"), style="Card.TLabel").pack(side="left")
+        for text, command in (("clean_up", self.clean_up), ("verify", self.verify)):
+            button = ttk.Button(tools, text=t(text), command=command)
+            button.pack(side="left" if text == "clean_up" else "right", padx=(12, 0))
+            self.backup_buttons.append(button)
         self.backup_tree = self._tree(
             page, "Treeview",
             {"date": (t("date"), 150), "game": (t("game"), 330),
@@ -296,7 +351,7 @@ class App:
              "size": (t("size"), 80)},
             "headings",
         )
-        self.backup_tree.configure(selectmode="browse")
+        self.backup_tree.tag_configure("damaged", foreground=theme.RED)
         self.backup_tree.bind("<<TreeviewSelect>>", lambda _e: self._update_buttons())
 
     # Worker thread
@@ -407,11 +462,44 @@ class App:
         return resolve_savedata(Path(value))
 
     def _browse(self, var: "tk.StringVar") -> None:
-        path = filedialog.askdirectory(
-            parent=self.root, mustexist=True, initialdir=var.get() or None
-        )
-        if path:
-            var.set(path)
+        if self.busy:
+            return
+        start = var.get().strip()
+
+        def with_tk() -> None:
+            path = filedialog.askdirectory(
+                parent=self.root, mustexist=True, initialdir=start or None
+            )
+            if path:
+                var.set(path)
+
+        command = native_command(self.t("choose_folder"), start)
+        if command:
+            with contextlib.suppress(OSError):
+                self.chooser = subprocess.Popen(
+                    command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                )
+        if self.chooser is None:
+            with_tk()
+            return
+        process = self.chooser
+
+        def work() -> tuple[bool, str | None]:
+            try:
+                return True, run_chooser(process)
+            except ChooserFailed:
+                return False, None
+
+        def chosen(result) -> None:
+            shown, path = result
+            self.chooser = None
+            if path:
+                var.set(path)
+            elif not shown:
+                with_tk()
+
+        self._run(work, chosen, writes=False)
 
     def _roots(self) -> tuple[Path, Path]:
         values = [self.psp_path.get().strip(), self.pc_path.get().strip()]
@@ -431,11 +519,15 @@ class App:
             return "normal" if enabled and not self.busy else "disabled"
 
         self.compare_button.configure(state=state(True))
-        for button in (*self.language_buttons, *self.backup_buttons):
+        for button in (
+            *self.language_buttons, *self.browse_buttons, *self.backup_buttons
+        ):
             button.configure(state=state(True))
         self.sync_button.configure(state=state(self.session))
+        selected = self.backup_tree.selection()
         for button in self.restore_buttons:
-            button.configure(state=state(self.backup_tree.selection()))
+            button.configure(state=state(len(selected) == 1))
+        self.delete_button.configure(state=state(selected))
         self._on_select()
 
     def _on_close(self) -> None:
@@ -448,6 +540,8 @@ class App:
 
     def close(self) -> None:
         self._closed.set()
+        if self.chooser is not None:
+            self.chooser.terminate()
         self.root.after_cancel(self._timer)
         self.root.destroy()
 
@@ -475,6 +569,7 @@ class App:
     def _compared(self, result) -> None:
         session, icons, warnings = result
         self.session = session
+        self._remember_pc(str(session.pc_root))
         self.shown = {d.key: d for d in session.decisions}
         self.choices = {d.key: default_choice(d, None) for d in session.decisions}
         self.images = {}
@@ -491,6 +586,13 @@ class App:
         if warnings:
             text = "\n".join(self.t.core(clean(w)) for w in warnings)
             self._tell(dialogs.showwarning, self.t("warning"), text)
+
+    def _remember_pc(self, path: str) -> None:
+        saved = load_pc_path()
+        found_anyway = saved is None and self.suggestions[1] == [path]
+        if path != saved and not found_anyway:
+            with contextlib.suppress(OSError):
+                save_pc_path(path)
 
     def _show_counts(self) -> None:
         if self.session is None:
@@ -517,6 +619,18 @@ class App:
         choice = self.choices[key]
         return self.t(choice) if choice else self.t("undecided")
 
+    def _on_search(self) -> None:
+        self._fill()
+        self._fill_backups()
+
+    def _found(self, *texts: str) -> bool:
+        wanted = search_key(self.search.get()).split()
+        text = search_key(" ".join(texts))
+        return all(word in text for word in wanted)
+
+    def _matches(self, d: Decision) -> bool:
+        return self._found(d.name, *(s.title for s in (d.psp, d.pc) if s))
+
     def _fill(self) -> None:
         self.tree.delete(*self.tree.get_children())
         # Saves that need a choice come first.
@@ -525,6 +639,8 @@ class App:
         )
         for d in ordered:
             if d.action in HIDDEN and not self.show_all.get():
+                continue
+            if not self._matches(d):
                 continue
             save = d.pc or d.psp
             options = {"image": self.images[d.key]} if d.key in self.images else {}
@@ -536,7 +652,10 @@ class App:
         if self.tree.get_children():
             self.empty.place_forget()
         else:
-            self.empty.configure(text=self.t("all_synced" if self.session else "empty"))
+            searching = self.session and self.search.get().strip()
+            self.empty.configure(text=self.t(
+                "no_match" if searching else "all_synced" if self.session else "empty"
+            ))
             self.empty.place(relx=0.5, rely=0.5, anchor="center")
         self._on_select()
 
@@ -599,6 +718,9 @@ class App:
         deleted = [clean(self.shown[k].name) for k, c in chosen.items() if c is Choice.DELETE]
         if deleted:
             lines.append(t("confirm_delete", names=", ".join(deleted)))
+        hidden = sum(not self._matches(self.shown[k]) for k in chosen)
+        if hidden:
+            lines.append(t("confirm_hidden", n=hidden))
         undecided = sum(c is None for c in self.choices.values())
         if undecided:
             lines.append(t("confirm_left", n=undecided))
@@ -669,15 +791,99 @@ class App:
     # Backups
 
     def _refresh_backups(self) -> None:
+        good, bad = list_backups()
+        self.backups = {b.id: b for b in good}
+        self.damaged &= self.backups.keys()
+        size = sum(b.size for b in good) / 1024 / 1024
+        text = self.t("backup_total", n=len(good), size=f"{size:.1f}")
+        if bad:
+            text += " " + self.t("backup_unusable", n=len(bad))
+        self.backup_summary.set(text)
+        self._fill_backups()
+
+    def _fill_backups(self) -> None:
         self.backup_tree.delete(*self.backup_tree.get_children())
-        self.backups = {b.id: b for b in list_backups()[0]}
         for b in reversed(self.backups.values()):
+            if not self._found(b.name, b.title):
+                continue
             s = b.id
             date = f"{s[:4]}-{s[4:6]}-{s[6:8]} {s[9:11]}:{s[11:13]}"
+            title = clean(b.title or b.name)
+            if b.id in self.damaged:
+                title = f"{self.t('damaged')}: {title}"
             self.backup_tree.insert("", "end", iid=b.id, values=(
-                clean(date), clean(b.title or b.name), clean(b.name), b.side,
+                clean(date), title, clean(b.name), b.side,
                 f"{(b.size + 1023) // 1024} KiB",
-            ))
+            ), tags=("damaged",) if b.id in self.damaged else ())
+        self._update_buttons()
+
+    def verify(self) -> None:
+        if self.busy:
+            return
+        backups = list(self.backups.values())
+
+        def work():
+            damaged = set()
+            for n, (backup, intact) in enumerate(verify_all(backups), 1):
+                if not intact:
+                    damaged.add(backup.id)
+                self.events.put(("status", self.t("verifying", n=n, total=len(backups))))
+            return len(backups), damaged
+
+        self._run(work, self._verified, writes=False)
+
+    def _verified(self, result) -> None:
+        total, self.damaged = result
+        self._refresh_backups()
+        text = self.t("verified", n=total, damaged=len(self.damaged))
+        self._set_status(text)
+        if self.damaged:
+            names = [clean(name) for name in sorted(self.damaged)]
+            self._tell(dialogs.showwarning, self.t("warning"), "\n".join([text, "", *names]))
+        else:
+            self._tell(dialogs.showinfo, "SaveSync", text)
+
+    def delete_selected(self) -> None:
+        self._delete([self.backups[key] for key in self.backup_tree.selection()])
+
+    def clean_up(self) -> None:
+        old = outdated(list(self.backups.values()), int(self.keep.get()))
+        if old:
+            self._delete(old)
+        else:
+            self._tell(dialogs.showinfo, "SaveSync", self.t("nothing_old"))
+
+    def _delete(self, backups: list[Backup]) -> None:
+        if self.busy or not backups:
+            return
+        size = sum(b.size for b in backups) / 1024 / 1024
+        lines = [self.t("delete_text", n=len(backups), size=f"{size:.1f}"), ""]
+        lines += [f"{clean(b.title or b.name)}  ({clean(b.id)})" for b in backups]
+        if not self._confirm(
+            self.t("delete_title"), "\n".join(lines), self.t("do_delete")
+        ):
+            return
+
+        def work():
+            failures, deleted = [], 0
+            for backup, error in delete_backups(backups):
+                if error:
+                    failures.append(f"{clean(backup.id)}: {self.t.core(clean(str(error)))}")
+                else:
+                    deleted += 1
+            return deleted, failures
+
+        self._run(work, self._deleted, writes=True)
+
+    def _deleted(self, result) -> None:
+        deleted, failures = result
+        self._refresh_backups()
+        text = self.t("deleted", n=deleted)
+        self._set_status(text)
+        if failures:
+            self._tell(
+                dialogs.showwarning, self.t("warning"), "\n".join([text, "", *failures])
+            )
 
     def backup(self, side: str) -> None:
         if self.busy:
@@ -727,7 +933,7 @@ class App:
 
     def restore(self, side: str) -> None:
         selected = self.backup_tree.selection()
-        if self.busy or not selected:
+        if self.busy or len(selected) != 1:
             return
         backup = self.backups[selected[0]]
         try:

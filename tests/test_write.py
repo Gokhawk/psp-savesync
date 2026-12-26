@@ -5,10 +5,18 @@ import unittest
 from unittest import mock
 
 from savesync import fsops
-from savesync.backup import backups_dir, create_backup, list_backups, verify_backup
+from savesync.backup import (
+    backups_dir,
+    create_backup,
+    delete_backup,
+    list_backups,
+    outdated,
+    verify_backup,
+)
 from savesync.cli import main
 from savesync.fsops import WriteError, exclusive_lock
 from savesync.replace import pending, recover, replace_save
+from savesync.session import delete_backups
 from savesync.scan import TEMP_PREFIX, hash_folder, scan_savedata
 from savesync.state import data_dir
 
@@ -84,6 +92,32 @@ class BackupTest(WriteTestCase):
             create_backup(self.source, "PSP")
         self.assertEqual(list_backups(), ([], []))
         self.assertEqual(len(os.listdir(backups_dir())), 1)
+
+    def make_backups(self, *contents, name="SAVE"):
+        for content in contents:
+            (self.source / "DATA.BIN").write_bytes(content)
+            folder = self.source.with_name(name)
+            self.source = self.source.rename(folder)
+            create_backup(self.source, "PSP")
+
+    def test_outdated_keeps_the_newest_of_each_save(self):
+        self.make_backups(b"1", b"2", b"3")
+        self.make_backups(b"1", name="OTHER")
+        backups = list_backups()[0]
+        old = [(b.folder / "DATA.BIN").read_bytes() for b in outdated(backups, 1)]
+        self.assertEqual(old, [b"1", b"2"])
+        self.assertEqual(outdated(backups, 3), [])
+        with self.assertRaises(ValueError):
+            outdated(backups, 0)
+
+    def test_interrupted_deletion_is_finished_later(self):
+        self.make_backups(b"1", b"2")
+        first, second = list_backups()[0]
+        with self.crash_at(1), self.assertRaises(Crash):
+            delete_backup(first)
+        self.assertEqual(list_backups(), ([second], []))
+        self.assertEqual(list(delete_backups([])), [])
+        self.assertEqual(os.listdir(backups_dir()), [second.id])
 
     def test_bad_copy_is_detected(self):
         with mock.patch("savesync.fsops._copy_file", lambda s, t: t.write_bytes(b"?")):
@@ -184,6 +218,15 @@ class ReplaceTest(WriteTestCase):
         with self.assertRaises(WriteError):
             recover(self.root)
         self.assertEqual(len(self.temps()), 1)
+
+    def test_backup_needed_for_recovery_is_not_deleted(self):
+        make_save(self.root, "SAVE", b"old")
+        self.crash_after("new in place")
+        backup = list_backups()[0][0]
+        self.assertIsNotNone(dict(delete_backups([backup]))[backup])
+        recover(self.root)
+        self.assertIsNone(dict(delete_backups([backup]))[backup])
+        self.assertEqual(list_backups(), ([], []))
 
     def test_recovery_uses_new_copy_if_old_vanished(self):
         make_save(self.root, "SAVE", b"old")
@@ -297,6 +340,24 @@ class CommandTest(WriteTestCase):
         (self.root / "GTA" / "DATA.BIN").write_bytes(b"lost")
         self.run_cli("restore", backup.id, "--psp", self.root, "--apply")
         self.assertEqual(self.content("GTA"), b"homebrew")
+
+    def test_prune_and_verify(self):
+        make_save(self.root, "SAVE", b"1")
+        for content in (b"1", b"2", b"3"):
+            (self.root / "SAVE" / "DATA.BIN").write_bytes(content)
+            self.run_cli("backup", "--psp", self.root, "--apply")
+        self.assertEqual(self.run_cli("verify")[0], 0)
+        self.assertIn("Dry run", self.run_cli("prune", "--keep", "1")[1])
+        self.assertEqual(len(list_backups()[0]), 3)
+        self.assertEqual(self.run_cli("prune", "--keep", "1", "--apply")[0], 0)
+        (left,) = list_backups()[0]
+        self.assertEqual((left.folder / "DATA.BIN").read_bytes(), b"3")
+        (left.folder / "DATA.BIN").write_bytes(b"x")
+        code, out = self.run_cli("verify")
+        self.assertEqual(code, 1)
+        self.assertIn(left.id, out)
+        with self.assertRaises(SystemExit):
+            self.run_cli("prune", "--keep", "0")
 
     def test_errors(self):
         make_save(self.root, "SAVE")

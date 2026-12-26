@@ -57,6 +57,8 @@ python -m savesync gui
 
 İki klasörü seçip **Karşılaştır**'a bas, bu adım hiçbir şey yazmaz. Her çakışma için bir taraf seç, sonra **Eşitle…** düğmesine basıp özeti onayla. Seçim yapmadığın kayıtlar olduğu gibi kalır. Seçili kaydın iki tarafı, oyunun yazdığı bilgilerle (bölüm, oynama süresi gibi) yan yana gösterilir. **Yedekler** sekmesinden bir tarafın tamamını yedekleyebilir ve eski sürümleri geri yükleyebilirsin. Sonradan takılan kart kendiliğinden bulunur ama sen bir düğmeye basmadan hiçbir şey karşılaştırılmaz ya da yazılmaz. Pencere ilk açılışta Türkçe ya da İngilizce seçmeni ister, sonra üstten değiştirebilirsin.
 
+Linux'ta `python -m savesync shortcut` SaveSync'i uygulama menüsüne ekler, `shortcut --remove` kaldırır. Bu klasörü taşırsan komutu yeniden çalıştır.
+
 ### Komut satırı
 
 Örneklerde `CARD` hafıza kartının kök dizini, `PPSSPP` ise içinde `PSP/SAVEDATA` bulunan PPSSPP klasörüdür. Linux'ta bu genellikle `~/.config/ppsspp` olur. Windows'ta `Belgeler\PPSSPP` ya da taşınabilir PPSSPP'nin program klasörüdür. Bir yolu yazmazsan SaveSync bulduklarını önerir ama kendiliğinden kullanmaz.
@@ -91,7 +93,14 @@ savesync restore BACKUP_ID --psp CARD --apply
 
 PC tarafı için `--psp CARD` yerine `--pc PPSSPP` yaz. `restore` önce mevcut kaydı yedekler. Geri yüklenen kayıt, sonraki eşitlemede o tarafta değişmiş sayılır.
 
-Yedekler ve eşitleme geçmişi PC'de durur: Linux'ta `~/.local/share/savesync`, Windows'ta `%LOCALAPPDATA%\savesync`. Eski yedekler otomatik silinmez.
+Yedekler ve eşitleme geçmişi PC'de durur: Linux'ta `~/.local/share/savesync`, Windows'ta `%LOCALAPPDATA%\savesync`. Eski yedekler kendiliğinden silinmez:
+
+```sh
+savesync verify                             # bütün yedeklerin sağlam olduğunu denetle
+savesync prune --keep 5 --apply             # her kaydın son 5 yedeğini tut
+```
+
+Aynısını penceredeki **Yedekler** sekmesinden de yapabilirsin.
 
 ### Çıkış kodları
 

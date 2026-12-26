@@ -7,6 +7,25 @@ from .compare import Action
 from .sync import Choice
 
 EN = {
+    "search": "Search",
+    "no_match": "No save matches the search.",
+    "choose_folder": "Choose a folder",
+    "confirm_hidden": "Includes saves hidden by the search: {n}",
+    "delete": "Delete…",
+    "keep_before": "Keep the newest",
+    "keep_after": "backups of each save",
+    "clean_up": "Clean up…",
+    "verify": "Check backups",
+    "verifying": "Checking backups ({n}/{total})…",
+    "verified": "{n} backups checked, {damaged} damaged.",
+    "damaged": "DAMAGED",
+    "backup_total": "{n} backups, {size} MiB.",
+    "backup_unusable": "{n} unusable.",
+    "nothing_old": "There are no older backups to delete.",
+    "delete_title": "Delete backups for good?",
+    "delete_text": "{n} backups, {size} MiB. This cannot be undone. The saves themselves are not touched.",
+    "do_delete": "Delete",
+    "deleted": "{n} backups deleted.",
     "absent": "No save here",
     "card_found": "Card found. Press Compare.",
     "card_removed": "The card was removed.",
@@ -94,6 +113,25 @@ EN = {
 }
 
 TR = {
+    "search": "Ara",
+    "no_match": "Aramaya uyan kayıt yok.",
+    "choose_folder": "Klasör seç",
+    "confirm_hidden": "Aramada görünmeyen kayıtlar da dahil: {n}",
+    "delete": "Sil…",
+    "keep_before": "Her kaydın son",
+    "keep_after": "yedeğini tut",
+    "clean_up": "Eskileri sil…",
+    "verify": "Yedekleri denetle",
+    "verifying": "Yedekler denetleniyor ({n}/{total})…",
+    "verified": "{n} yedek denetlendi, {damaged} tanesi bozuk.",
+    "damaged": "BOZUK",
+    "backup_total": "{n} yedek, {size} MiB.",
+    "backup_unusable": "{n} tanesi kullanılamıyor.",
+    "nothing_old": "Silinecek daha eski yedek yok.",
+    "delete_title": "Yedekler kalıcı olarak silinsin mi?",
+    "delete_text": "{n} yedek, {size} MiB. Bu işlem geri alınamaz. Kayıtların kendisine dokunulmaz.",
+    "do_delete": "Sil",
+    "deleted": "{n} yedek silindi.",
     "absent": "Burada kayıt yok",
     "card_found": "Kart bulundu. Karşılaştır'a bas.",
     "card_removed": "Kart çıkarıldı.",
@@ -200,6 +238,8 @@ TR_CORE = {
     "the card cannot be identified, sync history is not used":
         "kart tanınamadı, eşitleme geçmişi kullanılmıyor",
     "the PSP and PC folders must be separate": "PSP ve PPSSPP klasörleri ayrı olmalı",
+    "needed to repair an interrupted write":
+        "yarıda kalan bir yazmayı onarmak için gerekli",
     "no SAVEDATA folder found at": "SAVEDATA klasörü bulunamadı:",
     "a SAVEDATA folder disappeared, stopping": "SAVEDATA klasörü kayboldu, işlem durdu",
 }

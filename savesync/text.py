@@ -12,6 +12,12 @@ def clean(text: str) -> str:
     )
 
 
+def search_key(text: str) -> str:
+    """Compare without case and accents; dotted and dotless i are equal."""
+    text = unicodedata.normalize("NFKD", text.casefold().replace("ı", "i"))
+    return "".join(c for c in text if not unicodedata.combining(c))
+
+
 def describe_save(save, width: int = 60, lines: int = 2) -> list[str]:
     """What the game wrote about a save, as at most lines + 1 short lines."""
     title = textwrap.shorten(clean(save.save_title), width, placeholder=" …")

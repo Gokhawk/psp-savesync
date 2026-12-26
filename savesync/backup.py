@@ -93,6 +93,28 @@ def verify_backup(backup: Backup) -> None:
         raise WriteError(f"backup {backup.id} is damaged")
 
 
+def outdated(backups: list[Backup], keep: int) -> list[Backup]:
+    """Backups beyond the newest `keep` of each save. Expects oldest first."""
+    if keep < 1:
+        raise ValueError("at least one backup must be kept")
+    seen: dict[str, int] = {}
+    result = []
+    for backup in reversed(backups):
+        key = fold_name(backup.name)
+        seen[key] = seen.get(key, 0) + 1
+        if seen[key] > keep:
+            result.append(backup)
+    return result[::-1]
+
+
+def delete_backup(backup: Backup) -> None:
+    """The caller holds the lock. A half-deleted backup is never listed."""
+    temp = backups_dir() / f"{TEMP_PREFIX}del-{backup.id}"
+    retry(os.rename, backup.path, temp)
+    checkpoint("backup hidden")
+    remove_folder(temp)
+
+
 def find_verified(name: str, digest: str) -> Backup | None:
     """Return an intact backup with exactly this content, if there is one."""
     for backup in reversed(list_backups()[0]):
