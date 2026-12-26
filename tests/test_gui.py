@@ -2,6 +2,7 @@ import gc
 import inspect as pyinspect
 import os
 import re
+import shutil
 import struct
 import time
 import unittest
@@ -154,14 +155,134 @@ class WindowTest(unittest.TestCase):
         self.sync()
         self.assertEqual((self.content(self.psp), self.content(self.pc)), (b"a", b"b"))
 
-        self.app.tree.selection_set("SAVE")
-        self.root.update()
-        self.assertEqual(self.app.menu, [Choice.USE_PSP, Choice.USE_PC, Choice.SKIP])
-        self.app.choice_box.current(1)
-        self.app._on_choice()
+        # Ticking a conflict asks for the side instead of guessing it.
+        with mock.patch.object(self.app.menu, "tk_popup") as popup:
+            self.app.toggle("SAVE")
+        self.assertTrue(popup.called)
+        self.assertIsNone(self.app.choices["SAVE"])
+        self.assertEqual(self.app.menu.index("end"), 2)
+        self.app.menu.invoke(1)
+        self.assertIs(self.app.choices["SAVE"], Choice.USE_PC)
         self.sync()
         self.assertEqual((self.content(self.psp), self.content(self.pc)), (b"b", b"b"))
         self.assertEqual(len(self.app.backup_tree.get_children()), 1)
+
+    def test_only_ticked_saves_are_synced(self):
+        for name in ("A", "B"):
+            make_save(self.psp, name, b"v1")
+        self.compare()
+        self.assertIn("(2)", self.app.sync_button.cget("text"))
+        self.app.toggle("A")
+        self.assertIn("(1)", self.app.sync_button.cget("text"))
+        self.sync()
+        self.assertEqual(os.listdir(self.pc), ["B"])
+        self.app.toggle("A")
+        self.assertIs(self.app.choices["A"], Choice.SKIP)
+        self.app.toggle("A")
+        self.sync()
+        self.assertEqual(self.content(self.pc, "A"), b"v1")
+
+    def test_equal_saves_need_no_sync(self):
+        make_save(self.psp, "SAVE")
+        make_save(self.pc, "SAVE")
+        self.compare()
+        self.sync()  # records the history
+        self.app.show_all.set(True)
+        self.app._fill()
+        self.assertEqual(str(self.app.sync_button.cget("state")), "disabled")
+        self.assertEqual(self.app.tree.set("SAVE", "todo"), "gerek yok")
+        self.assertIn("Eşitlenecek kayıt yok", self.app.details.get())
+        self.app.tree.selection_set("SAVE")
+        self.root.update()
+        self.assertIn("Eşitlenecek kayıt yok", self.app.details.get())
+
+    def test_back_up_only_ticked_saves(self):
+        for name in ("EQUAL", "OTHER"):
+            make_save(self.psp, name)
+            make_save(self.pc, name)
+        make_save(self.psp, "SAVE", b"a")
+        make_save(self.pc, "SAVE", b"b")
+        (make_save(self.psp, "GTA") / "PARAM.SFO").unlink()
+        self.compare()
+        self.app.set_choice(["SAVE"], Choice.USE_PSP)
+        self.app.toggle("EQUAL")
+        self.app.toggle("GTA")
+        self.assertIn("(3)", self.app.backup_ticked_button.cget("text"))
+        # A tick on an equal save never makes it part of the sync.
+        self.assertIn("(1)", self.app.sync_button.cget("text"))
+        self.box.askokcancel.return_value = False
+        self.app.backup_ticked()
+        self.assertEqual(list_backups()[0], [])
+        self.box.askokcancel.return_value = True
+        self.app.search.set("nothing")
+        self.app.backup_ticked()
+        self.wait()
+        self.assertIn("görünmeyen", self.box.askokcancel.call_args[0][1])
+        self.assertEqual(sorted((b.name, b.side) for b in list_backups()[0]), [
+            ("EQUAL", "PSP"), ("GTA", "PSP"), ("SAVE", "PC"), ("SAVE", "PSP"),
+        ])
+        self.assertEqual((self.content(self.psp), self.content(self.pc)), (b"a", b"b"))
+        self.assertFalse(self.box.showwarning.called)
+        self.app.untick_all()
+        self.assertEqual(self.app._ticked_keys(), [])
+        self.app.toggle("OTHER")
+        for root in (self.psp, self.pc):
+            shutil.rmtree(root / "OTHER")
+        self.app.backup_ticked()
+        self.wait()
+        self.assertIn("OTHER: kayıt artık yok", self.box.showwarning.call_args[0][1])
+
+    def test_buttons_for_all_saves(self):
+        make_save(self.psp, "NEW")
+        for name in ("X1", "X2"):
+            make_save(self.psp, name, b"a")
+            make_save(self.pc, name, b"b")
+        self.compare()
+        self.app.search.set("X1")
+        self.app.choose_all(Choice.USE_PC)
+        self.assertEqual(self.app.choices, {
+            "NEW": Choice.USE_PSP, "X1": Choice.USE_PC, "X2": None,
+        })
+        self.app.search.set("X2")
+        self.app.untick_all()
+        self.assertEqual(self.app.choices, {"NEW": Choice.SKIP, "X1": None, "X2": None})
+
+    def test_plain_clicks(self):
+        make_save(self.psp, "A")
+        make_save(self.psp, "B")
+        self.compare()
+        self.root.deiconify()
+        self.root.update()
+        tree = self.app.tree
+        x, y, _w, h = tree.bbox("A", "#0")
+
+        def click(tree, x, y):
+            tree.event_generate("<Button-1>", x=x, y=y)
+            tree.event_generate("<ButtonRelease-1>", x=x, y=y)
+            self.root.update()
+
+        click(tree, x + 15, y + h // 2)
+        self.assertIs(self.app.choices["A"], Choice.SKIP)
+        click(tree, x + 200, y + h // 2)  # the name only shows the details
+        self.assertIs(self.app.choices["A"], Choice.SKIP)
+        with mock.patch.object(self.app.menu, "tk_popup") as popup:
+            x, y, _w, h = tree.bbox("B", "todo")
+            click(tree, x + 10, y + h // 2)
+        self.assertTrue(popup.called)
+
+        self.box.askokcancel.return_value = True
+        self.app.backup("PSP")
+        self.wait()
+        self.app.tabs.select(1)
+        self.root.update()
+        tree = self.app.backup_tree
+        rows = tree.get_children()
+        for row in rows:
+            x, y, _w, h = tree.bbox(row, "game")
+            click(tree, x + 10, y + h // 2)
+        self.assertEqual(set(tree.selection()), set(rows))
+        click(tree, x + 10, y + h // 2)
+        self.assertEqual(tree.selection(), rows[:1])
 
     def test_change_after_compare_is_not_overwritten(self):
         make_save(self.psp, "SAVE", b"v1")
@@ -334,7 +455,7 @@ class WindowTest(unittest.TestCase):
         self.app.set_choice(["SAVE"], Choice.USE_PSP)
         self.app.set_language("en")
         self.assertEqual(load_language(), "en")
-        self.assertEqual(self.app.tree.set("SAVE", "todo"), "Use the PSP save")
+        self.assertEqual(self.app.tree.set("SAVE", "todo"), "Use the PSP save  ▾")
         self.sync()
         self.assertEqual(self.content(self.pc), b"a")
 

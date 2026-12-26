@@ -15,7 +15,7 @@ from .backup import (
 from .compare import Decision, compare
 from .fsops import WriteError, check_space, exclusive_lock, space_needed
 from .replace import backups_in_use, pending, recover, replace_save
-from .scan import Save, SaveError, ScanResult, scan_savedata
+from .scan import Problem, Save, SaveError, ScanResult, scan_savedata
 from .state import StateError, data_dir, load_history, set_aside, state_path
 from .sync import Choice, Result, apply_decision
 from .volume import volume_id
@@ -116,6 +116,32 @@ def backup_candidates(result: ScanResult) -> list[Save]:
     """Everything that can be copied whole, even without a good PARAM.SFO."""
     damaged = [p.folder for p in result.problems.values() if p.folder]
     return sorted([*result.saves.values(), *damaged], key=lambda s: s.name)
+
+
+def backup_chosen(
+    keys: Iterable[str], psp: ScanResult, pc: ScanResult
+) -> tuple[list[tuple[str, Save]], list[Problem]]:
+    """Both sides of the given saves, but only one copy if they are equal.
+
+    Returns ((side, save) pairs, folders that cannot be copied whole).
+    """
+    items, failures = [], []
+    for key in keys:
+        seen: set[str] = set()
+        found = False
+        for side, scan in (("PSP", psp), ("PC", pc)):
+            problem = scan.problems.get(key)
+            save = problem.folder if problem else scan.saves.get(key)
+            found |= bool(problem or save)
+            if problem and save is None:
+                failures.append(problem)
+            if save and save.digest not in seen:
+                items.append((side, save))
+                if save.digest:
+                    seen.add(save.digest)
+        if not found:
+            failures.append(Problem(key, "the save is gone"))
+    return items, failures
 
 
 def backup_all(

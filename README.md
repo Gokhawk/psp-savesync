@@ -55,7 +55,7 @@ The programs are not signed, so Windows may warn about an unknown publisher the 
 python -m savesync gui
 ```
 
-Choose both folders and press **Compare**, which writes nothing. Pick a side for each conflict, then press **Sync…** and confirm the summary. Saves without a choice are left as they are. For the selected save, both sides are shown next to each other with what the game wrote about them, such as chapter or play time. The **Backups** tab backs up a whole side and restores older versions. A card that you plug in later is found by itself, but nothing is compared or written until you press a button. The window asks for English or Turkish the first time; you can switch at the top later.
+Choose both folders and press **Compare**, which writes nothing. Ticked saves will be synced; untick what you want to leave alone. Click **What to do** in a row to choose which side to use, for example for a conflict, or settle all of them with the buttons below the list. Then press **Sync…** and confirm the summary. Saves without a tick are left as they are. **Back up ticked…** only backs up the ticked saves; for this you can also tick saves that are already in sync. For the selected save, both sides are shown next to each other with what the game wrote about them, such as chapter or play time. The **Backups** tab backs up a whole side and restores older versions. A card that you plug in later is found by itself, but nothing is compared or written until you press a button. The window asks for English or Turkish the first time; you can switch at the top later.
 
 On Linux, `python -m savesync shortcut` adds SaveSync to the application menu and `shortcut --remove` removes it. Run it again if you move this folder.
 

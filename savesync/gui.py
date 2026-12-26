@@ -27,6 +27,7 @@ from .session import (
     apply_all,
     backup_all,
     backup_candidates,
+    backup_chosen,
     confirmed_work,
     delete_backups,
     inspect,
@@ -82,6 +83,10 @@ def allowed_choices(d: Decision) -> list[Choice]:
     return []
 
 
+def is_ticked(choice: Choice | None) -> bool:
+    return choice not in (None, Choice.SKIP)
+
+
 def remember_language(language: str) -> None:
     # Not worth a message: the question is simply asked again next time.
     with contextlib.suppress(OSError):
@@ -120,7 +125,10 @@ class App:
         self.session: Session | None = None
         self.shown: dict[str, Decision] = {}
         self.choices: dict[str, Choice | None] = {}
+        self.marked: set[str] = set()  # ticked, but only to be backed up
         self.images: dict[str, tk.PhotoImage] = {}
+        self.ticks: dict[tuple, tk.PhotoImage] = {}
+        self.pressed = ("", "")
         self.backups: dict[str, Backup] = {}
         self.events: queue.Queue = queue.Queue()
         self.busy = False
@@ -237,7 +245,9 @@ class App:
         frame = ttk.Frame(parent, style="Card.TFrame")
         frame.pack(fill="both", expand=True)
         names = [c for c in columns if c != "#0"]
-        tree = ttk.Treeview(frame, columns=names, show=show, style=style)
+        tree = ttk.Treeview(
+            frame, columns=names, show=show, style=style, selectmode="browse"
+        )
         for name, (text, width) in columns.items():
             tree.heading(name, text=text, anchor="w")
             tree.column(name, width=width, minwidth=60, stretch=True)
@@ -254,15 +264,23 @@ class App:
 
         actions = ttk.Frame(page, style="Card.TFrame")
         actions.pack(side="bottom", fill="x", pady=(10, 0))
-        ttk.Label(actions, text=t("for_selected"), style="Card.TLabel").pack(side="left")
-        self.choice_box = ttk.Combobox(actions, state="disabled", width=28)
-        self.choice_box.pack(side="left", padx=10)
-        self.choice_box.bind("<<ComboboxSelected>>", self._on_choice)
+        ttk.Label(actions, text=t("for_undecided"), style="Card.TLabel").pack(side="left")
+        self.all_buttons = []
+        for text, choice in (("all_psp", Choice.USE_PSP), ("all_pc", Choice.USE_PC)):
+            button = ttk.Button(
+                actions, text=t(text), command=lambda c=choice: self.choose_all(c)
+            )
+            button.pack(side="left", padx=(8, 0))
+            self.all_buttons.append(button)
         self.sync_button = ttk.Button(
             actions, text=t("sync"), command=self.sync, state="disabled",
             style="Accent.TButton",
         )
         self.sync_button.pack(side="right")
+        self.backup_ticked_button = ttk.Button(
+            actions, text=t("backup_ticked"), command=self.backup_ticked
+        )
+        self.backup_ticked_button.pack(side="right", padx=8)
         panels = ttk.Frame(page, style="Card.TFrame")
         panels.pack(side="bottom", fill="x", pady=(6, 0))
         for column, side in enumerate(("psp", "pc")):
@@ -279,11 +297,15 @@ class App:
         ttk.Checkbutton(
             top, text=t("show_all"), variable=self.show_all, command=self._fill
         ).pack(side="left")
+        self.untick_button = ttk.Button(
+            top, text=t("untick_all"), command=self.untick_all
+        )
+        self.untick_button.pack(side="left", padx=(24, 0))
         self._search_box(top)
         self.tree = self._tree(
             page, "Saves.Treeview",
-            {"#0": (t("game"), 300), "folder": (t("folder"), 150),
-             "status": (t("status"), 290), "todo": (t("todo"), 190)},
+            {"#0": (t("game"), 320), "folder": (t("folder"), 140),
+             "status": (t("status"), 270), "todo": (t("todo"), 210)},
             "tree headings",
         )
         self.tree.tag_configure("ask", background=theme.ASK_BG, foreground=theme.AMBER)
@@ -292,6 +314,16 @@ class App:
         self.tree.tag_configure("skipped", foreground=theme.RED)
         self.tree.tag_configure("dim", foreground=theme.MUTED)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        self.tree.bind("<Button-1>", self._on_press)
+        self.tree.bind("<ButtonRelease-1>", self._on_release)
+        self.tree.bind("<Motion>", self._on_motion)
+        self.tree.bind("<space>", lambda _e: self._on_key(self.toggle))
+        self.tree.bind("<Return>", lambda _e: self._on_key(self._open_menu))
+        self.menu = tk.Menu(
+            page, tearoff=False, background=theme.RAISED, foreground=theme.TEXT,
+            activebackground=theme.ACCENT, activeforeground="#ffffff", borderwidth=1,
+            activeborderwidth=4, relief="flat",
+        )
         self.empty = ttk.Label(self.tree, style="Empty.TLabel", justify="center")
 
     def _search_box(self, parent) -> None:
@@ -345,14 +377,18 @@ class App:
             button.pack(side="left" if text == "clean_up" else "right", padx=(12, 0))
             self.backup_buttons.append(button)
         self.backup_tree = self._tree(
-            page, "Treeview",
-            {"date": (t("date"), 150), "game": (t("game"), 330),
-             "folder": (t("folder"), 170), "side": (t("side"), 70),
+            page, "Backups.Treeview",
+            {"#0": ("", 44), "date": (t("date"), 150), "game": (t("game"), 310),
+             "folder": (t("folder"), 160), "side": (t("side"), 70),
              "size": (t("size"), 80)},
-            "headings",
+            "tree headings",
         )
+        self.backup_tree.configure(selectmode="extended")
+        width = theme.tick_width(self.root) + 12
+        self.backup_tree.column("#0", width=width, minwidth=width, stretch=False)
         self.backup_tree.tag_configure("damaged", foreground=theme.RED)
-        self.backup_tree.bind("<<TreeviewSelect>>", lambda _e: self._update_buttons())
+        self.backup_tree.bind("<<TreeviewSelect>>", self._on_backup_select)
+        self.backup_tree.bind("<Button-1>", self._on_backup_press)
 
     # Worker thread
 
@@ -511,7 +547,7 @@ class App:
 
     def _forget(self) -> None:
         self.session = None
-        self.shown, self.choices = {}, {}
+        self.shown, self.choices, self.marked = {}, {}, set()
         self._fill()
 
     def _update_buttons(self) -> None:
@@ -523,7 +559,24 @@ class App:
             *self.language_buttons, *self.browse_buttons, *self.backup_buttons
         ):
             button.configure(state=state(True))
-        self.sync_button.configure(state=state(self.session))
+        ticked = sum(
+            is_ticked(c) and c is not Choice.RECORD for c in self.choices.values()
+        )
+        self.sync_button.configure(
+            state=state(any(map(is_ticked, self.choices.values()))),
+            text=self.t("sync_n", n=ticked) if ticked else self.t("sync"),
+        )
+        undecided = any(
+            self.shown[key].action in NEEDS_USER for key in self.tree.get_children()
+        )
+        for button in self.all_buttons:
+            button.configure(state=state(undecided))
+        marked = len(self._ticked_keys())
+        self.untick_button.configure(state=state(marked))
+        self.backup_ticked_button.configure(
+            state=state(marked),
+            text=self.t("backup_ticked_n", n=marked) if marked else self.t("backup_ticked"),
+        )
         selected = self.backup_tree.selection()
         for button in self.restore_buttons:
             button.configure(state=state(len(selected) == 1))
@@ -571,8 +624,9 @@ class App:
         self.session = session
         self._remember_pc(str(session.pc_root))
         self.shown = {d.key: d for d in session.decisions}
+        self.marked = set()
         self.choices = {d.key: default_choice(d, None) for d in session.decisions}
-        self.images = {}
+        self.images, self.ticks = {}, {}
         for key, data in icons.items():
             if data:
                 try:
@@ -614,10 +668,44 @@ class App:
         return text
 
     def _todo_text(self, key: str) -> str:
-        if not allowed_choices(self.shown[key]):
-            return ""
+        d = self.shown[key]
+        if not allowed_choices(d):
+            if key in self.marked:
+                return self.t("only_backup")
+            same = d.action in (Action.NONE, Action.RECORD)
+            return self.t("nothing_to_do") if same else ""
         choice = self.choices[key]
-        return self.t(choice) if choice else self.t("undecided")
+        return (self.t(choice) if choice else self.t("undecided")) + "  ▾"
+
+    def _tick(self, ticked: bool | None, key: str | None = None, width: int = 0):
+        """The picture at the start of a row. Kept, because Tk does not hold it."""
+        icon = self.images.get(key)
+        cached = (key if icon else None, ticked, width)
+        if cached not in self.ticks:
+            self.ticks[cached] = theme.tick_image(self.root, ticked, icon, width)
+        return self.ticks[cached]
+
+    def _save_tick(self, key: str):
+        ticked = self._is_ticked(key) if self._can_tick(key) else None
+        return self._tick(ticked, key, ICON_WIDTH)
+
+    def _can_tick(self, key: str) -> bool:
+        """Every row but the leftovers of a save that is gone from both sides."""
+        d = self.shown[key]
+        return bool(d.psp or d.pc or d.action is Action.SKIP)
+
+    def _is_ticked(self, key: str) -> bool:
+        if allowed_choices(self.shown[key]):
+            return is_ticked(self.choices[key])
+        return key in self.marked
+
+    def _ticked_keys(self) -> list[str]:
+        return [key for key in self.shown if self._is_ticked(key)]
+
+    def _show_row(self, key: str) -> None:
+        if self.tree.exists(key):
+            self.tree.set(key, "todo", self._todo_text(key))
+            self.tree.item(key, image=self._save_tick(key))
 
     def _on_search(self) -> None:
         self._fill()
@@ -643,11 +731,10 @@ class App:
             if not self._matches(d):
                 continue
             save = d.pc or d.psp
-            options = {"image": self.images[d.key]} if d.key in self.images else {}
             self.tree.insert(
                 "", "end", iid=d.key, text="  " + clean((save and save.title) or d.name),
                 values=(clean(d.name), self._status_text(d), self._todo_text(d.key)),
-                tags=(TAGS[d.action],), **options,
+                tags=(TAGS[d.action],), image=self._save_tick(d.key),
             )
         if self.tree.get_children():
             self.empty.place_forget()
@@ -657,25 +744,19 @@ class App:
                 "no_match" if searching else "all_synced" if self.session else "empty"
             ))
             self.empty.place(relx=0.5, rely=0.5, anchor="center")
-        self._on_select()
+        self._update_buttons()
 
     def _on_select(self, _event=None) -> None:
         selected = self.tree.selection()
-        common = [c for c in Choice if selected and all(
-            c in allowed_choices(self.shown[key]) for key in selected
-        )]
-        self.menu = common
-        self.choice_box.configure(
-            values=[self.t(c) for c in common],
-            state="readonly" if common and not self.busy else "disabled",
-        )
-        current = {self.choices[key] for key in selected}
-        choice = current.pop() if len(current) == 1 else None
-        self.choice_box.set(self.t(choice) if choice in common else "")
-
         # The column may be too narrow for the whole status.
         only = self.shown[selected[0]] if len(selected) == 1 else None
-        self.details.set(f"{clean(only.name)}: {self._status_text(only)}" if only else "")
+        some = any(map(allowed_choices, self.shown.values()))
+        hint = self.t("hint" if some else "hint_none") if self.tree.get_children() else ""
+        if only:
+            text = f"{clean(only.name)}: {self._status_text(only)}"
+            self.details.set(text if some else f"{text}. {hint}")
+        else:
+            self.details.set(hint)
         for side in self.panels:
             self.panels[side].set(self._panel_text(getattr(only, side)) if only else
                                   "\n" * (PANEL_LINES - 1))
@@ -691,18 +772,97 @@ class App:
             ))
         return "\n".join(lines + [""] * (PANEL_LINES - len(lines)))
 
-    def _on_choice(self, _event=None) -> None:
-        index = self.choice_box.current()
-        if self.busy or index < 0:
-            return
-        self.set_choice(self.tree.selection(), self.menu[index])
-        self.choice_box.selection_clear()
+    def _part_at(self, event) -> tuple[str, str]:
+        """The save under the pointer and what a click there does."""
+        key = self.tree.identify_row(event.y)
+        if (
+            not key
+            or self.tree.identify_region(event.x, event.y) not in ("tree", "cell")
+        ):
+            return "", ""
+        column = self.tree.identify_column(event.x)
+        if column == "#0":
+            if event.x < theme.tick_width(self.root) + 6 and self._can_tick(key):
+                return key, "tick"
+        elif self.tree.column(column, "id") == "todo" and allowed_choices(self.shown[key]):
+            return key, "menu"
+        return "", ""
 
-    def set_choice(self, keys, choice: Choice) -> None:
+    def _on_press(self, event) -> None:
+        self.pressed = self._part_at(event)
+
+    def _on_release(self, event) -> None:
+        # Both ends must match: a drag, such as resizing a column, is no click.
+        part, self.pressed = self.pressed, ("", "")
+        if not part[0] or part != self._part_at(event):
+            return
+        if part[1] == "tick":
+            self.toggle(part[0])
+        else:
+            self._open_menu(part[0])
+
+    def _on_motion(self, event) -> None:
+        self.tree.configure(cursor="hand2" if self._part_at(event)[0] else "")
+
+    def _on_key(self, act: Callable[[str], None]) -> str:
+        for key in self.tree.selection():
+            act(key)
+        return "break"
+
+    def toggle(self, key: str) -> None:
+        """Tick or untick one save. Ticking a conflict asks which side to use."""
+        d = self.shown[key]
+        if self.busy or not self._can_tick(key):
+            return
+        if not allowed_choices(d):
+            self.marked ^= {key}
+            self._show_row(key)
+            self._update_buttons()
+        elif is_ticked(self.choices[key]):
+            self.set_choice([key], None if d.action in NEEDS_USER else Choice.SKIP)
+        elif d.action in NEEDS_USER:
+            self._open_menu(key)
+        else:
+            self.set_choice([key], allowed_choices(d)[0])
+
+    def _open_menu(self, key: str) -> None:
+        options = allowed_choices(self.shown[key])
+        if self.busy or not options:
+            return
+        self.menu.delete(0, "end")
+        for choice in options:
+            self.menu.add_command(
+                label=self.t(choice), command=lambda c=choice: self.set_choice([key], c)
+            )
+        self.tree.see(key)
+        x, y, _width, height = self.tree.bbox(key, "todo") or (0, 0, 0, 0)
+        try:
+            self.menu.tk_popup(
+                self.tree.winfo_rootx() + x, self.tree.winfo_rooty() + y + height
+            )
+        finally:
+            self.menu.grab_release()
+
+    def choose_all(self, choice: Choice) -> None:
+        """Settle every listed save that needs a choice. Never deletes."""
+        self.set_choice(
+            [k for k in self.tree.get_children() if self.shown[k].action in NEEDS_USER],
+            choice,
+        )
+
+    def untick_all(self) -> None:
+        """Also unticks what the search hides, so that nothing stays unnoticed."""
+        for key in self._ticked_keys():
+            self.toggle(key)
+
+    def set_choice(self, keys, choice: Choice | None) -> None:
+        if self.busy:
+            return
         for key in keys:
-            if choice in allowed_choices(self.shown[key]):
+            if choice is None or choice in allowed_choices(self.shown[key]):
                 self.choices[key] = choice
-                self.tree.set(key, "todo", self._todo_text(key))
+                self._show_row(key)
+        self._update_buttons()
 
     # Sync
 
@@ -814,7 +974,24 @@ class App:
             self.backup_tree.insert("", "end", iid=b.id, values=(
                 clean(date), title, clean(b.name), b.side,
                 f"{(b.size + 1023) // 1024} KiB",
-            ), tags=("damaged",) if b.id in self.damaged else ())
+            ), tags=("damaged",) if b.id in self.damaged else (), image=self._tick(False))
+        self._update_buttons()
+
+    def _on_backup_press(self, event) -> str | None:
+        """A plain click ticks or unticks a row and keeps the other ticks."""
+        tree = self.backup_tree
+        row = tree.identify_row(event.y)
+        if not row or tree.identify_region(event.x, event.y) not in ("tree", "cell"):
+            return None
+        tree.focus_set()
+        tree.focus(row)
+        tree.selection_toggle(row)
+        return "break"
+
+    def _on_backup_select(self, _event=None) -> None:
+        selected = set(self.backup_tree.selection())
+        for row in self.backup_tree.get_children():
+            self.backup_tree.item(row, image=self._tick(row in selected))
         self._update_buttons()
 
     def verify(self) -> None:
@@ -893,21 +1070,42 @@ class App:
         except (PathError, OSError) as e:
             self._show_error(e)
             return
+
+        def find():
+            result = scan_savedata(root)
+            bad = [p for p in result.problems.values() if p.folder is None]
+            return [(side, save) for save in backup_candidates(result)], bad
+
         text = self.t("backup_text", source=clean(str(root)))
-        if not self._confirm(self.t("backup_title"), text, self.t("do_backup")):
+        self._start_backup(self.t("backup_title"), text, find)
+
+    def backup_ticked(self) -> None:
+        keys = self._ticked_keys()
+        if self.busy or self.session is None or not keys:
+            return
+        psp, pc = self.session.psp_root, self.session.pc_root
+        text = self.t("backup_ticked_text", n=len(keys))
+        hidden = sum(not self._matches(self.shown[key]) for key in keys)
+        if hidden:
+            text += "\n\n" + self.t("confirm_hidden", n=hidden)
+        self._start_backup(
+            self.t("backup_ticked_title"), text,
+            lambda: backup_chosen(keys, scan_savedata(psp), scan_savedata(pc)),
+        )
+
+    def _start_backup(self, title: str, text: str, find: Callable) -> None:
+        """Ask, then back up what find() returns: (side, save) pairs and problems."""
+        if not self._confirm(title, text, self.t("do_backup")):
             return
         self._set_status(self.t("backing_up"))
 
         def work():
-            result = scan_savedata(root)
+            todo, problems = find()
             failures = [
-                f"{clean(p.name)}: {self.t.core(clean(p.reason))}"
-                for p in result.problems.values() if p.folder is None
+                f"{clean(p.name)}: {self.t.core(clean(p.reason))}" for p in problems
             ]
-            todo = backup_candidates(result)
             new = old = 0
-            items = ((side, save) for save in todo)
-            for n, (_, save, outcome) in enumerate(backup_all(items), 1):
+            for n, (_, save, outcome) in enumerate(backup_all(todo), 1):
                 if isinstance(outcome, Exception):
                     failures.append(f"{clean(save.name)}: {self.t.core(clean(str(outcome)))}")
                 else:

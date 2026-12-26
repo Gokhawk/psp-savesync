@@ -47,6 +47,33 @@ def scale(root) -> float:
     return max(1.0, root.winfo_fpixels("1i") / 96) if sys.platform == "win32" else 1.0
 
 
+def tick_width(root) -> int:
+    """Width of the clickable tick box, with the space around it."""
+    return round(34 * scale(root))
+
+
+def tick_image(root, ticked: bool | None, icon=None, icon_width: int = 0):
+    """A tick box, with the save's icon next to it. None draws no box."""
+    space, side = tick_width(root), round(18 * scale(root))
+    height = max(side, icon.height() if icon else 0)
+    image = tk.PhotoImage(master=root, width=space + icon_width, height=height)
+    if ticked is not None:
+        x, y = (space - side) // 2, (height - side) // 2
+        image.put(ACCENT_HOVER if ticked else MUTED, to=(x, y, x + side, y + side))
+        if ticked:
+            pen = max(2, side // 8)
+            start, corner, end = side // 5, side * 2 // 5, side * 4 // 5
+            for i in range(start, end + 1):
+                down = side * 3 // 4 - pen + 1 - abs(i - corner)
+                image.put("#ffffff", to=(x + i, y + down - 1, x + i + pen, y + down + pen - 1))
+        else:
+            edge = max(2, side // 9)
+            image.put(RAISED, to=(x + edge, y + edge, x + side - edge, y + side - edge))
+    if icon:
+        image.tk.call(image, "copy", icon, "-to", space, (height - icon.height()) // 2)
+    return image
+
+
 def decorate(window) -> None:
     """Icon and, on Windows, a dark title bar."""
     with contextlib.suppress(tk.TclError, OSError):
@@ -161,12 +188,14 @@ def apply(root) -> None:
                     relief="flat", padding=(6, 8), bordercolor=SURFACE,
                     lightcolor=SURFACE, darkcolor=SURFACE)
     style.map("Treeview.Heading", background=[("active", SURFACE)])
-    # No expander arrow: the list is flat.
-    style.layout("Saves.Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
-        ("Treeitem.image", {"side": "left", "sticky": ""}),
-        ("Treeitem.text", {"side": "left", "sticky": ""}),
-    ]})])
-    style.configure("Saves.Treeview.Item", padding=(6, 0))
+    style.configure("Backups.Treeview", indent=0)
+    # No expander arrow: the lists are flat.
+    for name in ("Saves.Treeview.Item", "Backups.Treeview.Item"):
+        style.layout(name, [("Treeitem.padding", {"sticky": "nswe", "children": [
+            ("Treeitem.image", {"side": "left", "sticky": ""}),
+            ("Treeitem.text", {"side": "left", "sticky": ""}),
+        ]})])
+        style.configure(name, padding=(6, 0))
 
     style.layout("Vertical.TScrollbar", [("Vertical.Scrollbar.trough", {
         "sticky": "ns", "children": [
