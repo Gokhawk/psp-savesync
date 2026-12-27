@@ -569,6 +569,22 @@ class WindowTest(unittest.TestCase):
                 self.wait()
             self.assertEqual(self.app.pc_path.get(), expected)
 
+    def test_backup_folder_is_shown_and_can_be_changed(self):
+        usual = str(data_dir() / "backups")
+        self.assertEqual(self.app.backup_path.get(), usual)
+        disk = self.tmp / "disk"
+        disk.mkdir()
+        with mock.patch("savesync.gui.filedialog.askdirectory", return_value=str(disk)):
+            self.app._browse(self.app.backup_path, self.app.set_backup_folder)
+        chosen = str(disk / "PSP-SaveSync-Backups")
+        self.assertEqual(self.app.backup_path.get(), chosen)
+        self.assertIn(usual, self.box.showinfo.call_args.args[1])
+        self.app.set_backup_folder(str(self.psp))
+        self.assertIn("kartta", self.box.showerror.call_args.args[1])
+        self.assertEqual(self.app.backup_path.get(), chosen)
+        self.app.set_backup_folder(None)
+        self.assertEqual(self.app.backup_path.get(), usual)
+
     def test_errors_are_shown(self):
         self.app.pc_path.set("")
         self.app.compare()

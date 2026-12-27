@@ -34,6 +34,15 @@ EN = {
     "theme_brown": "Brown",
     "language": "Language",
     "folders": "Folders",
+    "usual_folder": "Use default",
+    "backup_folder_set":
+        "New backups are now kept in:\n"
+        "{new}\n"
+        "\n"
+        "Existing backups were not moved. They are still in:\n"
+        "{old}\n"
+        "\n"
+        "To see them in the list, choose that folder again.",
     "folders_note": "A card is found by itself when you plug it in. Press Compare after a change.",
     "keys": "Keyboard",
     "keys_note": "Arrow keys: choose a save  ·  Space: tick  ·  Enter: details  ·  1 / 2: use the left or right side",
@@ -171,6 +180,15 @@ TR = {
     "theme_brown": "Kahve",
     "language": "Dil",
     "folders": "Klasörler",
+    "usual_folder": "Varsayılan",
+    "backup_folder_set":
+        "Yeni yedekler artık burada tutulacak:\n"
+        "{new}\n"
+        "\n"
+        "Mevcut yedekler taşınmadı, hâlâ burada:\n"
+        "{old}\n"
+        "\n"
+        "Onları listede görmek için o klasörü yeniden seç.",
     "folders_note": "Kart takılınca kendiliğinden bulunur. Değişiklikten sonra Karşılaştır'a bas.",
     "keys": "Klavye",
     "keys_note": "Ok tuşları: kayıt seç  ·  Boşluk: işaretle  ·  Enter: ayrıntı  ·  1 / 2: soldaki ya da sağdaki tarafı kullan",
@@ -303,6 +321,11 @@ TR_CORE = {
     "the PSP and PC folders must be separate": "PSP ve PPSSPP klasörleri ayrı olmalı",
     "needed to repair an interrupted write":
         "yarıda kalan bir yazmayı onarmak için gerekli",
+    "the backup folder cannot be found": "yedek klasörü bulunamadı",
+    "backups cannot be kept on the card or among the saves":
+        "yedekler kartta ya da kayıtların arasında tutulamaz",
+    "an interrupted write must be repaired by a sync first":
+        "önce yarıda kalan yazma bir eşitlemeyle onarılmalı",
     "no SAVEDATA folder found at": "SAVEDATA klasörü bulunamadı:",
     "a SAVEDATA folder disappeared, stopping": "SAVEDATA klasörü kayboldu, işlem durdu",
 }

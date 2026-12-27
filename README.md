@@ -93,7 +93,7 @@ savesync restore BACKUP_ID --psp CARD --apply
 
 Use `--pc PPSSPP` instead of `--psp CARD` for the PC side. `restore` backs up the current save first. The next sync sees a restored save as a change on that side.
 
-Backups and the sync history stay on the PC, in `~/.local/share/savesync` (Linux) or `%LOCALAPPDATA%\savesync` (Windows). Old backups are never deleted by themselves:
+Backups and the sync history stay on the PC, in `~/.local/share/savesync` (Linux) or `%LOCALAPPDATA%\savesync` (Windows). You can choose another folder for backups under **Settings** in the window, for example on another drive; the command line uses it too. Backups made before are not moved. Old backups are never deleted by themselves:
 
 ```sh
 savesync verify                             # check that all backups are intact

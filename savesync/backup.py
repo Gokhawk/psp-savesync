@@ -1,6 +1,7 @@
 """Verified backups, kept on the PC.
 
-Layout: <data dir>/backups/<id>/manifest.json and <id>/save/<files>.
+Layout: <backup folder>/<id>/manifest.json and <id>/save/<files>.
+The folder is <data dir>/backups unless the user chose another place.
 A backup is built under a temporary name, so a listed one is always complete.
 """
 
@@ -8,6 +9,7 @@ import contextlib
 import json
 import os
 import re
+import tempfile
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,9 +24,13 @@ from .fsops import (
     write_file_atomic,
 )
 from .scan import TEMP_PREFIX, SaveError, fold_name, hash_folder, is_portable_name
+from .settings import load_backup_dir, save_backup_dir
 from .state import data_dir
 
 MANIFEST_VERSION = 1
+# Created in a folder that the user chooses, so that nothing else is mixed with
+# backups and a missing drive is noticed.
+CHOSEN_NAME = "PSP-SaveSync-Backups"
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _STAMP = re.compile(r"[0-9]{8}-[0-9]{6}\.[0-9]{6}")
 
@@ -46,8 +52,40 @@ class Backup:
         return self.path / "save"
 
 
-def backups_dir() -> Path:
+def default_backups_dir() -> Path:
     return data_dir() / "backups"
+
+
+def backups_dir() -> Path:
+    chosen = load_backup_dir()
+    return Path(chosen) if chosen else default_backups_dir()
+
+
+def _writable_dir() -> Path:
+    """The backup folder. A chosen one is never created again: its drive may be
+    unplugged, and backups must not silently go somewhere else."""
+    root = backups_dir()
+    if root == default_backups_dir():
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    elif not root.is_dir():
+        raise WriteError(f"the backup folder cannot be found: {root}")
+    return root
+
+
+def choose_backups_dir(folder: Path | None) -> Path:
+    """Use another place from now on (None: the usual one); return it.
+
+    Existing backups stay where they are. The caller holds the lock.
+    """
+    if folder is None or folder == default_backups_dir():
+        save_backup_dir("")
+        return default_backups_dir()
+    target = folder if folder.name == CHOSEN_NAME else folder / CHOSEN_NAME
+    target.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target, prefix=TEMP_PREFIX):
+        pass  # fails here if the folder is read-only
+    save_backup_dir(str(target))
+    return target
 
 
 def _now() -> str:
@@ -84,7 +122,7 @@ def list_backups() -> tuple[list[Backup], list[str]]:
     """Return (backups from oldest to newest, names of unusable entries)."""
     try:
         names = sorted(os.listdir(backups_dir()))
-    except FileNotFoundError:
+    except OSError:  # not created yet, or on a drive that is not there
         return [], []
     good, bad = [], []
     for name in names:
@@ -175,8 +213,7 @@ def create_backup(folder: Path, side: str, title: str = "") -> tuple[Backup, boo
             _write_manifest(existing.path, existing)
         return existing, False
 
-    root = backups_dir()
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    root = _writable_dir()
     now = _now()
     stamp = f"{now[:15]}Z"
     base = f"{stamp}-{side}-{folder.name[:40].rstrip('. ')}"

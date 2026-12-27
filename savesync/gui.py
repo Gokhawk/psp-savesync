@@ -14,10 +14,11 @@ import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from .backup import Backup, list_backups, outdated
+from .backup import Backup, backups_dir, default_backups_dir, list_backups, outdated
 from .chooser import ChooserFailed, native_command
 from .chooser import run as run_chooser
 from .compare import NEEDS_USER, Action, Decision
+from .fsops import WriteError
 from .gui_text import Texts, detect_language
 from .paths import PathError, check_distinct, resolve_savedata, suggest_pc, suggest_psp
 from .process import ppsspp_running
@@ -31,6 +32,7 @@ from .session import (
     confirmed_work,
     delete_backups,
     inspect,
+    move_backups_to,
     restore_backup,
     verify_all,
     writing,
@@ -161,6 +163,7 @@ class App:
         self.search = tk.StringVar(root)
         self.search.trace_add("write", lambda *_: self._on_search())
         self.backup_summary = tk.StringVar(root)
+        self.backup_path = tk.StringVar(root, value=str(backups_dir()))
         self.keep = tk.StringVar(root, value="5")
         self.damaged: set[str] = set()
         self.chooser: subprocess.Popen | None = None
@@ -402,6 +405,19 @@ class App:
             button = ttk.Button(paths, text=t("browse"), command=lambda v=var: self._browse(v))
             button.grid(row=row, column=2, padx=(8, 0), pady=3)
             self.busy_buttons.append(button)
+        ttk.Label(paths, text=t("page_backups")).grid(
+            row=2, column=0, sticky="w", padx=(0, 12)
+        )
+        ttk.Entry(paths, textvariable=self.backup_path, state="readonly").grid(
+            row=2, column=1, sticky="ew", pady=3
+        )
+        for column, text, command in (
+            (2, "browse", lambda: self._browse(self.backup_path, self.set_backup_folder)),
+            (3, "usual_folder", lambda: self.set_backup_folder(None)),
+        ):
+            button = ttk.Button(paths, text=t(text), command=command)
+            button.grid(row=2, column=column, padx=(8, 0), pady=3)
+            self.busy_buttons.append(button)
         ttk.Label(page, text=t("folders_note"), style="Muted.TLabel").pack(
             anchor="w", pady=(4, 0)
         )
@@ -573,9 +589,35 @@ class App:
             raise PathError(self.t("need_path", side=self.t(side.lower())))
         return resolve_savedata(Path(value))
 
-    def _browse(self, var: "tk.StringVar") -> None:
+    def set_backup_folder(self, folder: str | None) -> None:
+        """Keep new backups in another folder. None: the usual one."""
         if self.busy:
             return
+        before = backups_dir()
+        if folder is None and before == default_backups_dir():
+            return
+        psp, pc = self.psp_path.get().strip(), self.pc_path.get().strip()
+        cards = [Path(p) for p in (*self.suggestions[0], psp, pc) if p]
+        cards = [p for p in cards if p.name.upper() == "SAVEDATA"]
+        try:
+            place = move_backups_to(Path(folder) if folder else None, cards)
+        except (OSError, WriteError) as e:
+            self._show_error(e)
+            return
+        self.backup_path.set(str(place))
+        self._refresh_backups()
+        if place != before:
+            self._tell(dialogs.showinfo, APP_NAME, self.t(
+                "backup_folder_set", new=clean(str(place)), old=clean(str(before))
+            ))
+
+    def _browse(
+        self, var: "tk.StringVar", picked: Callable[[str], None] | None = None
+    ) -> None:
+        """Let the user choose a folder, by default for var."""
+        if self.busy:
+            return
+        picked = picked or var.set
         start = var.get().strip()
 
         def with_tk() -> None:
@@ -583,7 +625,7 @@ class App:
                 parent=self.root, mustexist=True, initialdir=start or None
             )
             if path:
-                var.set(path)
+                picked(path)
 
         command = native_command(self.t("choose_folder"), start)
         if command:
@@ -607,7 +649,7 @@ class App:
             shown, path = result
             self.chooser = None
             if path:
-                var.set(path)
+                picked(path)
             elif not shown:
                 with_tk()
 

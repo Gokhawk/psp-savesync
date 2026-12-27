@@ -15,7 +15,7 @@ import secrets
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from .backup import Backup, create_backup, list_backups, verify_backup
+from .backup import Backup, backups_dir, create_backup, list_backups, verify_backup
 from .fsops import (
     WriteError,
     check_space,
@@ -102,6 +102,11 @@ def backups_in_use() -> set[str]:
     return {j.backup_id for j in _load_journals() if j.backup_id}
 
 
+def any_pending() -> bool:
+    """Whether a replacement was interrupted on any card or folder."""
+    return bool(_load_journals())
+
+
 def pending(root: Path) -> list[Journal]:
     """Interrupted replacements in this SAVEDATA directory."""
     journals = _load_journals()
@@ -178,7 +183,7 @@ def _title(folder: Path) -> str:
 def _backup_current(current: Path, side: str, expected: str | None) -> Backup:
     if current.is_symlink() or not current.is_dir():
         raise WriteError(f"not a real folder: {current.name}")
-    check_space(data_dir(), space_needed(current))
+    check_space(backups_dir(), space_needed(current))
     backup, _ = create_backup(current, side, _title(current))
     if expected not in (_UNCHECKED, backup.digest):
         raise WriteError(f"{current.name} changed since it was scanned")

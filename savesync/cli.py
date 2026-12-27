@@ -8,6 +8,7 @@ from pathlib import Path
 from . import __doc__ as package_doc
 from . import __version__
 from .backup import (
+    backups_dir,
     find_verified,
     list_backups,
     outdated,
@@ -33,7 +34,6 @@ from .session import (
 from .shortcut import ShortcutError
 from .shortcut import install as install_shortcut
 from .shortcut import remove as remove_shortcut
-from .state import data_dir
 from .sync import Choice, default_choice, newest_date
 from .text import clean, describe_save
 
@@ -164,7 +164,7 @@ def cmd_backup(args: argparse.Namespace) -> int:
             label = "already backed up" if exists else "would back up"
             print(f"{label}  {side}  {clean(save.name)}")
         if new:
-            check_space(data_dir(), sum(space_needed(s.path) for s in new))
+            check_space(backups_dir(), sum(space_needed(s.path) for s in new))
             print("Dry run: nothing was written. Add --apply to back up.")
         return EXIT_SKIPPED if failed else EXIT_OK
 

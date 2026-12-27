@@ -249,6 +249,7 @@ def apply(root, name: str = DEFAULT) -> None:
     style.configure("TEntry", padding=(10, 7))
     style.configure("TCombobox", padding=(10, 7), foreground=c("text"))
     style.map("TCombobox", background=[], foreground=[("disabled", c("muted"))])
+    style.map("TEntry", background=[("readonly", c("bg"))])
     for name_ in ("TEntry", "TCombobox"):
         # clam greys the selection of an unfocused field.
         style.map(name_, **{

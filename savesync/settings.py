@@ -1,6 +1,11 @@
-"""Preferences of the window. Losing them is harmless."""
+"""Preferences. Losing them is harmless.
+
+The backup folder also applies to the command line. Without the setting, backups
+in a chosen folder are not listed any more, but they are still there.
+"""
 
 import json
+import os
 from collections.abc import Iterable
 
 from .fsops import write_file_atomic
@@ -45,6 +50,17 @@ def save_language(language: str) -> None:
 def load_pc_path() -> str | None:
     path = _load().get("pc_path")
     return path if isinstance(path, str) and path else None
+
+
+def load_backup_dir() -> str | None:
+    """The backup folder that the user chose, or None for the usual one."""
+    path = _load().get("backup_dir")
+    return path if isinstance(path, str) and os.path.isabs(path) else None
+
+
+def save_backup_dir(path: str) -> None:
+    """An empty path stands for the usual folder."""
+    _save("backup_dir", path)
 
 
 def save_pc_path(path: str) -> None:

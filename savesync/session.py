@@ -1,12 +1,15 @@
 """Steps shared by the command line and the window."""
 
 import contextlib
+import os
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .backup import (
     Backup,
+    backups_dir,
+    choose_backups_dir,
     clean_partial_backups,
     create_backup,
     delete_backup,
@@ -14,7 +17,7 @@ from .backup import (
 )
 from .compare import Decision, compare
 from .fsops import WriteError, check_space, exclusive_lock, space_needed
-from .replace import backups_in_use, pending, recover, replace_save
+from .replace import any_pending, backups_in_use, pending, recover, replace_save
 from .scan import Problem, Save, SaveError, ScanResult, scan_savedata
 from .state import StateError, data_dir, load_history, set_aside, state_path
 from .sync import Choice, Result, apply_decision
@@ -152,10 +155,30 @@ def backup_all(
         clean_partial_backups()
         for side, save in items:
             try:
-                check_space(data_dir(), space_needed(save.path))
+                check_space(backups_dir(), space_needed(save.path))
                 yield side, save, create_backup(save.path, side, save.title)
             except (OSError, SaveError, WriteError) as e:
                 yield side, save, e
+
+
+def move_backups_to(folder: Path | None, cards: Iterable[Path]) -> Path:
+    """Choose where new backups go (None: the usual folder); return the place.
+
+    cards are SAVEDATA folders. Backups must not end up on a card or in one.
+    """
+    if folder is not None:
+        folder = folder.expanduser().resolve()
+        for savedata in cards:
+            root = savedata.resolve()
+            if os.path.ismount(root.parent.parent):
+                root = root.parent.parent
+            if folder == root or root in folder.parents:
+                raise WriteError("backups cannot be kept on the card or among the saves")
+    with exclusive_lock(data_dir()):
+        if any_pending():
+            # Its backup is looked up in the current folder.
+            raise WriteError("an interrupted write must be repaired by a sync first")
+        return choose_backups_dir(folder)
 
 
 def verify_all(backups: Iterable[Backup]) -> Iterator[tuple[Backup, bool]]:

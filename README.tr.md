@@ -93,7 +93,7 @@ savesync restore BACKUP_ID --psp CARD --apply
 
 PC tarafı için `--psp CARD` yerine `--pc PPSSPP` yaz. `restore` önce mevcut kaydı yedekler. Geri yüklenen kayıt, sonraki eşitlemede o tarafta değişmiş sayılır.
 
-Yedekler ve eşitleme geçmişi PC'de durur: Linux'ta `~/.local/share/savesync`, Windows'ta `%LOCALAPPDATA%\savesync`. Eski yedekler kendiliğinden silinmez:
+Yedekler ve eşitleme geçmişi PC'de durur: Linux'ta `~/.local/share/savesync`, Windows'ta `%LOCALAPPDATA%\savesync`. Yedekler için penceredeki **Ayarlar**'dan başka bir klasör, örneğin başka bir disk seçebilirsin; komut satırı da onu kullanır. Önceki yedekler taşınmaz. Eski yedekler kendiliğinden silinmez:
 
 ```sh
 savesync verify                             # bütün yedeklerin sağlam olduğunu denetle

@@ -7,8 +7,10 @@ from unittest import mock
 
 from savesync import fsops
 from savesync.backup import (
+    CHOSEN_NAME,
     backups_dir,
     create_backup,
+    default_backups_dir,
     delete_backup,
     list_backups,
     outdated,
@@ -17,7 +19,7 @@ from savesync.backup import (
 from savesync.cli import main
 from savesync.fsops import WriteError, exclusive_lock
 from savesync.replace import pending, recover, replace_save
-from savesync.session import delete_backups
+from savesync.session import delete_backups, move_backups_to
 from savesync.scan import TEMP_PREFIX, hash_folder, scan_savedata
 from savesync.state import data_dir
 
@@ -135,6 +137,46 @@ class BackupTest(WriteTestCase):
         self.assertEqual(list_backups(), ([second], []))
         self.assertEqual(list(delete_backups([])), [])
         self.assertEqual(os.listdir(backups_dir()), [second.id])
+
+    def test_chosen_folder(self):
+        self.make_backups(b"1")
+        disk = self.tmp / "disk"
+        disk.mkdir()
+        place = move_backups_to(disk, [self.root])
+        self.assertEqual((place, backups_dir()), (disk / CHOSEN_NAME,) * 2)
+        self.assertEqual(list_backups(), ([], []))
+        self.make_backups(b"2")
+        self.assertEqual(list_backups()[0][0].path.parent, place)
+        # Choosing the folder itself must not nest another one in it.
+        self.assertEqual(move_backups_to(place, []), place)
+        # An unplugged drive: no backup elsewhere, and so no overwritten save.
+        place.rename(self.tmp / "unplugged")
+        make_save(self.root, "SAVE", b"old")
+        with self.assertRaisesRegex(WriteError, "cannot be found"):
+            self.replace_with_current_source()
+        self.assertEqual(self.content(), b"old")
+        self.assertFalse(place.exists())
+        self.assertEqual(move_backups_to(None, []), default_backups_dir())
+        self.assertEqual(len(list_backups()[0]), 1)
+
+    def replace_with_current_source(self):
+        digest = hash_folder(self.source)[0]
+        return replace_save(self.source, digest, self.root, "SAVE", "PSP")
+
+    def test_refused_backup_folders(self):
+        card = self.root.parent.parent
+        with mock.patch("os.path.ismount", lambda p: p == card):
+            for folder in (card, card / "PSP", self.root):
+                with self.assertRaisesRegex(WriteError, "on the card"):
+                    move_backups_to(folder, [self.root])
+        with self.assertRaises(OSError):
+            move_backups_to(self.tmp / "missing", [])
+        make_save(self.root, "SAVE", b"old")
+        with self.crash_at(5), self.assertRaises(Crash):
+            self.replace()
+        with self.assertRaisesRegex(WriteError, "interrupted"):
+            move_backups_to(self.tmp, [])
+        self.assertEqual(backups_dir(), default_backups_dir())
 
     def test_bad_copy_is_detected(self):
         with mock.patch("savesync.fsops._copy_file", lambda s, t: t.write_bytes(b"?")):
