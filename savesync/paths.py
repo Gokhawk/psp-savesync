@@ -12,7 +12,10 @@ class PathError(Exception):
 
 def resolve_savedata(path: Path) -> Path:
     """Accept a card root, a PSP folder or SAVEDATA itself; return SAVEDATA."""
-    path = path.expanduser()
+    try:
+        path = path.expanduser()
+    except RuntimeError:  # "~name" of an unknown user
+        raise PathError(f"no SAVEDATA folder found at {path}") from None
     if path.name.upper() == "SAVEDATA":
         candidates = [path]
     else:

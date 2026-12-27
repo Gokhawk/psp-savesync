@@ -8,6 +8,8 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
+from .volume import path_on_volume
+
 STATE_VERSION = 1
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 
@@ -26,8 +28,12 @@ def data_dir() -> Path:
     return root / "savesync"
 
 
-def state_path(volume_id: str, pc_root: Path) -> Path:
+def state_path(volume_id: str, psp_root: Path, pc_root: Path) -> Path:
     pair = f"{volume_id}\0{os.path.normcase(pc_root.resolve())}"
+    place = path_on_volume(psp_root)
+    if place.upper() != "PSP/SAVEDATA":
+        # Copies of several cards on one disk must not share a history.
+        pair += f"\0{os.path.normcase(place)}"
     name = hashlib.sha256(pair.encode("utf-8", "surrogateescape")).hexdigest()[:32]
     return data_dir() / "state" / f"{name}.json"
 

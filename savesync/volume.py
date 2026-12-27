@@ -21,6 +21,14 @@ def volume_id(path: Path) -> str | None:
         return None
 
 
+def path_on_volume(path: Path) -> str:
+    """The path below the mount point, equal wherever the card is mounted."""
+    path = mount = path.resolve()
+    while not os.path.ismount(mount):
+        mount = mount.parent
+    return path.relative_to(mount).as_posix()
+
+
 def _linux_volume_id(path: Path) -> str | None:
     device = os.stat(path).st_dev
     for link in _BY_UUID.iterdir():

@@ -925,6 +925,7 @@ class App:
         if not chosen:
             self._tell(dialogs.showinfo, APP_NAME, self.t("nothing"))
             return
+        session, shown = self.session, dict(self.shown)
         # Recording equal saves only updates the history on the PC.
         if visible and not self._confirm(
             self.t("confirm_title"), self._summary(visible), self.t("do_sync")
@@ -932,7 +933,11 @@ class App:
             return
         if visible and not self._ppsspp_closed():
             return
-        psp, pc, shown = self.session.psp_root, self.session.pc_root, dict(self.shown)
+        if self.session is not session:
+            # The card was removed while a question was open.
+            self._show_error(PathError(self.t("card_removed")))
+            return
+        psp, pc = session.psp_root, session.pc_root
         self._set_status(self.t("writing"))
 
         def work():
@@ -995,7 +1000,7 @@ class App:
         for b in reversed(self.backups.values()):
             if not self._found(b.name, b.title):
                 continue
-            s = b.id
+            s = b.stamp
             date = f"{s[:4]}-{s[4:6]}-{s[6:8]} {s[9:11]}:{s[11:13]}"
             title = clean(b.title or b.name)
             if b.id in self.damaged:

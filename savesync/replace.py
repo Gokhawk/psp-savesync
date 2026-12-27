@@ -36,7 +36,7 @@ from .scan import (
     read_save,
 )
 from .state import data_dir
-from .volume import volume_id
+from .volume import path_on_volume, volume_id
 
 _TOKEN = re.compile(r"[0-9a-f]{16}")
 _UNCHECKED = "unchecked"
@@ -73,10 +73,7 @@ def target_id(root: Path) -> str:
     volume = volume_id(root)
     if volume is None:
         return f"path:{root}"
-    mount = root
-    while not os.path.ismount(mount):
-        mount = mount.parent
-    return f"volume:{volume}:{root.relative_to(mount).as_posix()}"
+    return f"volume:{volume}:{path_on_volume(root)}"
 
 
 def _load_journals() -> list[Journal]:

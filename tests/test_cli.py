@@ -3,6 +3,7 @@ import io
 import json
 import os
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from savesync.cli import clean, main
@@ -51,7 +52,7 @@ class CliTest(unittest.TestCase):
         )
 
     def write_history(self, text):
-        path = state_path("TEST-0001", self.pc)
+        path = state_path("TEST-0001", self.psp, self.pc)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
         return path
@@ -121,6 +122,9 @@ class CliTest(unittest.TestCase):
         self.assertEqual(resolve_savedata(self.tmp / "portable"), portable)
         with self.assertRaises(PathError):
             resolve_savedata(self.tmp)
+        with mock.patch("pathlib.Path.expanduser", side_effect=RuntimeError):
+            with self.assertRaises(PathError):
+                resolve_savedata(Path("~nobody/card"))
 
     def test_untrusted_title_is_cleaned(self):
         make_save(self.psp, "SAVE", title="A\x1b[2J\nB\u202eC")

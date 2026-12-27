@@ -429,6 +429,20 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(self.content(self.pc), b"b")
         self.assertEqual(self.content(self.psp), b"a")
 
+    def test_card_removed_while_confirming(self):
+        make_save(self.psp, "SAVE")
+        self.compare()
+
+        def remove(*_args, **_options):
+            self.app._update_cards([])
+            return True
+
+        self.box.askokcancel.side_effect = remove
+        self.app.sync()
+        self.wait()
+        self.assertEqual(self.box.showerror.call_args.args[1], self.app.t("card_removed"))
+        self.assertEqual(os.listdir(self.pc), [])
+
     def test_card_is_followed(self):
         make_save(self.psp, "SAVE")
         card = str(self.psp)

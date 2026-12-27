@@ -40,6 +40,7 @@ from .text import clean, describe_save
 EXIT_OK = 0
 EXIT_SKIPPED = 1  # finished, but some saves could not be processed
 EXIT_ERROR = 2
+EXIT_INTERRUPTED = 130  # the usual code for Ctrl+C
 
 
 def _warn(message: str) -> None:
@@ -423,4 +424,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {e}", file=sys.stderr)
     except OSError as e:
         print(f"error: {e.strerror or type(e).__name__}", file=sys.stderr)
+    except KeyboardInterrupt:
+        print("\ninterrupted; the next sync or restore with --apply repairs an "
+              "unfinished write", file=sys.stderr)
+        return EXIT_INTERRUPTED
     return EXIT_ERROR

@@ -4,10 +4,11 @@ Layout: <data dir>/backups/<id>/manifest.json and <id>/save/<files>.
 A backup is built under a temporary name, so a listed one is always complete.
 """
 
+import contextlib
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from .state import data_dir
 
 MANIFEST_VERSION = 1
 _DIGEST = re.compile(r"[0-9a-f]{64}")
+_STAMP = re.compile(r"[0-9]{8}-[0-9]{6}\.[0-9]{6}")
 
 
 @dataclass(frozen=True)
@@ -36,6 +38,8 @@ class Backup:
     digest: str
     size: int
     title: str
+    # UTC time when this content was last backed up; it may be reused.
+    stamp: str = field(default="", compare=False)
 
     @property
     def folder(self) -> Path:
@@ -46,12 +50,16 @@ def backups_dir() -> Path:
     return data_dir() / "backups"
 
 
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S.%f")
+
+
 def _load(path: Path) -> Backup | None:
     try:
         data = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
         backup = Backup(
             path.name, path, data["name"], data["side"], data["digest"],
-            data["size"], data["title"],
+            data["size"], data["title"], path.name[:15],
         )
         valid = (
             data["version"] == MANIFEST_VERSION
@@ -63,7 +71,13 @@ def _load(path: Path) -> Backup | None:
         )
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return None
-    return backup if valid else None
+    if not valid:
+        return None
+    # Missing in backups made by the first versions.
+    stamp = data.get("last_used")
+    if isinstance(stamp, str) and _STAMP.fullmatch(stamp):
+        return replace(backup, stamp=stamp)
+    return backup
 
 
 def list_backups() -> tuple[list[Backup], list[str]]:
@@ -81,7 +95,7 @@ def list_backups() -> tuple[list[Backup], list[str]]:
             good.append(backup)
         else:
             bad.append(name)
-    return good, bad
+    return sorted(good, key=lambda b: (b.stamp, b.id)), bad
 
 
 def verify_backup(backup: Backup) -> None:
@@ -135,6 +149,16 @@ def clean_partial_backups() -> None:
                 remove_folder(backups_dir() / name)
 
 
+def _write_manifest(folder: Path, backup: Backup) -> None:
+    manifest = {
+        "version": MANIFEST_VERSION, "name": backup.name, "side": backup.side,
+        "digest": backup.digest, "size": backup.size, "title": backup.title,
+        "last_used": backup.stamp,
+    }
+    text = json.dumps(manifest, ensure_ascii=False, indent=1)
+    write_file_atomic(folder / "manifest.json", text.encode("utf-8", "replace"))
+
+
 def create_backup(folder: Path, side: str, title: str = "") -> tuple[Backup, bool]:
     """Back up a folder; return (backup, created).
 
@@ -144,11 +168,17 @@ def create_backup(folder: Path, side: str, title: str = "") -> tuple[Backup, boo
     digest, size = hash_folder(folder)
     existing = find_verified(folder.name, digest)
     if existing:
+        # It counts as new again, or cleaning up could delete the latest state.
+        existing = replace(existing, stamp=max(existing.stamp, _now()))
+        # The backup itself is good, even if the disk is too full for this.
+        with contextlib.suppress(OSError):
+            _write_manifest(existing.path, existing)
         return existing, False
 
     root = backups_dir()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
+    now = _now()
+    stamp = f"{now[:15]}Z"
     base = f"{stamp}-{side}-{folder.name[:40].rstrip('. ')}"
     backup_id, n = base, 1
     while os.path.lexists(root / backup_id):
@@ -159,13 +189,11 @@ def create_backup(folder: Path, side: str, title: str = "") -> tuple[Backup, boo
     remove_folder(temp)
     os.mkdir(temp)
     copy_folder(folder, temp / "save", digest)
-    manifest = {
-        "version": MANIFEST_VERSION, "name": folder.name, "side": side,
-        "digest": digest, "size": size, "title": title,
-    }
-    text = json.dumps(manifest, ensure_ascii=False, indent=1)
-    write_file_atomic(temp / "manifest.json", text.encode("utf-8", "replace"))
+    backup = Backup(
+        backup_id, root / backup_id, folder.name, side, digest, size, title, now
+    )
+    _write_manifest(temp, backup)
     checkpoint("backup staged")
     retry(os.rename, temp, root / backup_id)
     fsync_dir(root)
-    return Backup(backup_id, root / backup_id, folder.name, side, digest, size, title), True
+    return backup, True

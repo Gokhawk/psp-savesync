@@ -47,7 +47,7 @@ def _open(psp_root: Path, pc_root: Path, warn: Notify, repair: bool) -> Session:
     if volume is None:
         warn("the card cannot be identified, sync history is not used")
     else:
-        path = state_path(volume, pc_root)
+        path = state_path(volume, psp_root, pc_root)
         try:
             history = load_history(path)
         except StateError as e:

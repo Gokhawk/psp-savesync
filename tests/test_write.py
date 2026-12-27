@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import os
 import unittest
 from unittest import mock
@@ -109,6 +110,22 @@ class BackupTest(WriteTestCase):
         self.assertEqual(outdated(backups, 3), [])
         with self.assertRaises(ValueError):
             outdated(backups, 0)
+
+    def test_reused_backup_counts_as_the_newest(self):
+        self.make_backups(b"1", b"2", b"1")
+        backups = list_backups()[0]
+        order = [(b.folder / "DATA.BIN").read_bytes() for b in backups]
+        self.assertEqual(order, [b"2", b"1"])
+        self.assertEqual(outdated(backups, 1), backups[:1])
+
+    def test_backup_of_the_first_versions_is_dated_by_its_name(self):
+        backup, _ = create_backup(self.source, "PSP")
+        path = backup.path / "manifest.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for stamp in (None, 5, "soon"):
+            path.write_text(json.dumps({**data, "last_used": stamp}), encoding="utf-8")
+            (found,) = list_backups()[0]
+            self.assertEqual(found.stamp, backup.id[:15])
 
     def test_interrupted_deletion_is_finished_later(self):
         self.make_backups(b"1", b"2")

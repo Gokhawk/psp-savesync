@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import os
 import unittest
@@ -83,7 +84,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.sync()[0], 0)
         self.assertEqual(self.both(), (b"v3", b"v3"))
         self.assertEqual(sorted(self.backups()), [b"v1", b"v2"])
-        history = load_history(state_path("TEST-0001", self.pc))
+        history = load_history(state_path("TEST-0001", self.psp, self.pc))
         self.assertEqual(history, {"SAVE": hash_folder(self.pc / "SAVE")[0]})
 
     def test_dry_run_writes_nothing(self):
@@ -146,7 +147,7 @@ class SyncTest(unittest.TestCase):
                     if expected == 0:
                         self.assertEqual(self.backups(), [b"v1"])
                         self.assertEqual(
-                            load_history(state_path("TEST-0001", self.pc)), {})
+                            load_history(state_path("TEST-0001", self.psp, self.pc)), {})
 
     def test_firmware_folder_is_never_synced(self):
         make_save(self.psp, "ARK_01234", b"new")
@@ -182,9 +183,38 @@ class SyncTest(unittest.TestCase):
             self.assertEqual(self.sync()[0], 1)
         self.assertEqual(self.both(), (b"v1", b"v2"))
 
+    def test_card_copies_on_one_disk_have_their_own_history(self):
+        self.synced(b"progress")
+        self.psp = self.tmp / "copy" / "PSP" / "SAVEDATA"
+        make_save(self.psp, "SAVE", b"ancient")
+        code, out = self.sync()
+        self.assertEqual(code, 1)
+        self.assertIn("no sync history", out)
+        self.assertEqual(self.both(), (b"ancient", b"progress"))
+
+    def test_history_of_a_real_card_does_not_depend_on_the_mount_point(self):
+        paths = set()
+        for name in ("one", "two"):
+            card = self.tmp / name
+            with mock.patch("os.path.ismount", lambda p, c=card: p == c):
+                paths.add(state_path("CARD", card / "PSP" / "SAVEDATA", self.pc))
+        self.assertEqual(len(paths), 1)
+        # The file name used by the first versions: their history must stay valid.
+        pair = f"CARD\0{os.path.normcase(self.pc)}".encode()
+        self.assertEqual(paths.pop().stem, hashlib.sha256(pair).hexdigest()[:32])
+
+    def test_ctrl_c_is_reported_without_a_traceback(self):
+        make_save(self.psp, "SAVE", b"v1")
+        with mock.patch("savesync.replace.copy_folder", side_effect=KeyboardInterrupt):
+            code, out = self.sync()
+        self.assertEqual(code, 130)
+        self.assertIn("interrupted", out)
+        self.assertEqual(self.sync()[0], 0)
+        self.assertEqual(self.both(), (b"v1", b"v1"))
+
     def test_damaged_history_is_kept_aside(self):
         self.synced()
-        path = state_path("TEST-0001", self.pc)
+        path = state_path("TEST-0001", self.psp, self.pc)
         path.write_text("{")
         self.assertEqual(self.sync()[0], 0)
         self.assertEqual(list(load_history(path)), ["SAVE"])
