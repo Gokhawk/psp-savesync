@@ -4,7 +4,7 @@
 
 Gerçek PSP'nin hafıza kartı ile PPSSPP arasında `SAVEDATA` klasörlerini eşitleyen, pencereli ve komut satırlı bir PC aracı. Doğrulanmış bir yedek almadan hiçbir kaydın üzerine yazmaz, hiçbir kaydı silmez.
 
-> **Durum: erken sürüm.** Linux'ta sahte kayıtlarla, bir FAT32 imajında ve gerçek bir hafıza kartında (PSP-3000, ARK CFW) denendi. Windows sürümü yalnızca Wine altında denendi, gerçek bir Windows bilgisayarda henüz denenmedi. Önemli kayıtlarının ayrı bir kopyasını sakla.
+> **Durum: erken sürüm.** Linux'ta sahte kayıtlarla, bir FAT32 imajında ve gerçek bir hafıza kartında (PSP-3000, ARK CFW) denendi. Pencereli Windows programı gerçek bir Windows 10 bilgisayarda da denendi; PSP kartı ile PPSSPP arasında iki yönde eşitleme yaptı. Önemli kayıtlarının ayrı bir kopyasını sakla.
 
 ## Nasıl karar verir
 

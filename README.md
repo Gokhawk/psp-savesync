@@ -4,7 +4,7 @@
 
 A PC tool, with a window and a command line, that syncs `SAVEDATA` folders between a real PSP memory card and PPSSPP. It never overwrites or deletes a save without making a verified backup first.
 
-> **Status: early version.** Tested on Linux with fake saves, including on a FAT32 image, and with one real memory card (PSP-3000, ARK CFW). The Windows version has only been tested under Wine, not yet on a real Windows PC. Keep your own copy of important saves.
+> **Status: early version.** Tested on Linux with fake saves, including on a FAT32 image, and with one real memory card (PSP-3000, ARK CFW). The Windows window program has also been used on a real Windows 10 PC, syncing in both directions between a PSP card and PPSSPP. Keep your own copy of important saves.
 
 ## How it decides
 
