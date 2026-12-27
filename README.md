@@ -129,6 +129,8 @@ PSP SaveSync copies files. It does not decrypt or convert them, so whether a gam
 | GTA: Vice City Stories (ULUS10160) | works | works |
 | Crisis Core: Final Fantasy VII (ULUS10336) | works | works |
 
+These are only the games tried so far. Reports about other games are welcome, whether they work or not: please [open an issue](https://github.com/Gokhawk/psp-savesync/issues) with the game's name and ID (such as ULUS10041), the direction you tried and the result, plus your PSP model, firmware and PPSSPP version. Please do not attach your save files.
+
 PS1 saves (such as `SLUS…` and `SCUS…` folders) are copied too, but PPSSPP does not run PS1 games.
 
 ## Tests

@@ -129,6 +129,8 @@ PSP SaveSync dosyaları kopyalar, şifrelerini çözmez ve dönüştürmez. Bir 
 | GTA: Vice City Stories (ULUS10160) | çalışıyor | çalışıyor |
 | Crisis Core: Final Fantasy VII (ULUS10336) | çalışıyor | çalışıyor |
 
+Bunlar yalnızca şimdiye kadar denenen oyunlar. Çalışsın ya da çalışmasın, başka oyunlarla ilgili bildirimlere açığız: oyunun adını ve kimliğini (ULUS10041 gibi), denediğiniz yönü ve sonucu, ayrıca PSP modelinizi, yazılım sürümünü ve PPSSPP sürümünü yazarak [bir issue açabilirsiniz](https://github.com/Gokhawk/psp-savesync/issues). Lütfen kayıt dosyalarınızı eklemeyin.
+
 PS1 kayıtları (`SLUS…`, `SCUS…` gibi klasörler) da kopyalanır ama PPSSPP PS1 oyunlarını çalıştırmaz.
 
 ## Testler
