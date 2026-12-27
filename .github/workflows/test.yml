@@ -15,8 +15,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - name: Test (Windows)
@@ -34,8 +34,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
       - run: python -m pip install pyinstaller
@@ -45,7 +45,7 @@ jobs:
         run: |
           Copy-Item LICENSE dist/LICENSE.txt
           Copy-Item "$(python -c 'import sys; print(sys.base_prefix)')/LICENSE.txt" dist/LICENSE-Python.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: PSP-SaveSync-windows
           path: dist/
