@@ -145,4 +145,4 @@ The tests use only generated saves in a temporary folder. Set `SAVESYNC_TEST_DIR
 
 Developed with AI assistance (Claude). Not affiliated with Sony or the PPSSPP project.
 
-[MIT License](LICENSE)
+Copyright (C) 2026 Gokhawk. Licensed under the [GNU GPL, version 3 or later](LICENSE). Versions up to v0.1.0 were released under the MIT licence.

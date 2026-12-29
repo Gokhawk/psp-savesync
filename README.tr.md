@@ -145,4 +145,4 @@ Testler yalnızca geçici bir klasörde üretilen sahte kayıtları kullanır. B
 
 Yapay zekâ (Claude) desteğiyle geliştirildi. Sony ya da PPSSPP projesiyle bağlantısı yoktur.
 
-[MIT Lisansı](LICENSE)
+Copyright (C) 2026 Gokhawk. Lisans: [GNU GPL, sürüm 3 veya sonrası](LICENSE). v0.1.0 ve önceki sürümler MIT lisansıyla yayınlandı.
