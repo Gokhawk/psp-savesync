@@ -41,9 +41,10 @@ jobs:
       - run: python -m pip install pyinstaller
       - run: pyinstaller --noconfirm packaging/savesync.spec
       - run: dist/savesync-cli.exe --version
-      - name: Add the licences of PSP SaveSync and of the bundled Python
+      - name: Add the licences of PSP SaveSync and of the bundled Python and its libraries
         run: |
           Copy-Item LICENSE dist/LICENSE.txt
+          Copy-Item packaging/LICENSE-Libraries.txt dist/LICENSE-Libraries.txt
           Copy-Item "$(python -c 'import sys; print(sys.base_prefix)')/LICENSE.txt" dist/LICENSE-Python.txt
       - uses: actions/upload-artifact@v7
         with:
