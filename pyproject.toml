@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "psp-savesync"
-version = "0.1.0"
+version = "0.1.1"
 description = "Safely sync SAVEDATA folders between a real PSP and PPSSPP"
 readme = "README.md"
 requires-python = ">=3.10"
